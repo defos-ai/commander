@@ -3,11 +3,11 @@ module github.com/defos-ai/commander/apps/controllers/default
 go 1.26.7
 
 require (
-	github.com/defos-ai/commander/framework v0.9.1
-	github.com/defos-ai/commander/providers/fs v0.9.1
-	github.com/defos-ai/commander/providers/mongo v0.9.1
-	github.com/defos-ai/commander/providers/rabbitmq v0.9.1
-	github.com/defos-ai/commander/providers/s3 v0.9.1
+	github.com/defos-ai/commander/framework v0.9.2
+	github.com/defos-ai/commander/providers/fs v0.9.2
+	github.com/defos-ai/commander/providers/mongo v0.9.2
+	github.com/defos-ai/commander/providers/rabbitmq v0.9.2
+	github.com/defos-ai/commander/providers/s3 v0.9.2
 	go.mongodb.org/mongo-driver/v2 v2.9.1
 )
 
