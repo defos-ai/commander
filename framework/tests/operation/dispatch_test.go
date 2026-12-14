@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/defos-ai/commander/framework/domain/agents"
 	"github.com/defos-ai/commander/framework/domain/operations"
 	fakes "github.com/defos-ai/commander/framework/tests/fakes/operation"
 	fixtures "github.com/defos-ai/commander/framework/tests/fixtures/operation"
@@ -54,4 +55,54 @@ func TestDispatchWriteFailureKeepsTaskQueuedUntilRetry(t *testing.T) {
 	}
 	call.Reply <- fixtures.Output("inspect")
 	fixtures.AwaitOperation(t, r, op.ID, func(op operations.Operation) bool { return op.Tasks[0].Status == operations.TaskSucceeded })
+}
+
+func TestIdleSchedulerListsNoInventory(t *testing.T) {
+	config := fixtures.Config()
+	catalog := config.AgentCatalog.(*fakes.AgentCatalog)
+	exec, calls := fakes.ControlledExecutor()
+	r := fixtures.NewWorker(t, config, exec)
+	op := fixtures.Start(t, r)
+	fixtures.Assign(t, r, op.ID, "inspect")
+	fixtures.Receive(t, calls).Reply <- fixtures.Output("inspect")
+	fixtures.AwaitOperation(t, r, op.ID, func(op operations.Operation) bool { return op.Tasks[0].Status == operations.TaskSucceeded })
+	time.Sleep(300 * time.Millisecond)
+	settled := catalog.Lists()
+
+	time.Sleep(2500 * time.Millisecond)
+
+	if lists := catalog.Lists() - settled; lists != 0 {
+		t.Fatalf("idle scheduler listed the inventory %d times without queued work or changes", lists)
+	}
+}
+
+func TestQueuedTaskDispatchesPromptlyWhenAgentBecomesReady(t *testing.T) {
+	config := fixtures.Config()
+	catalog := config.AgentCatalog.(*fakes.AgentCatalog)
+	busy := fixtures.ReadyAgent(fixtures.AgentID)
+	busy.Status = agents.AgentWorking
+	catalog.Set(busy)
+	exec, calls := fakes.ControlledExecutor()
+	r := fixtures.NewWorker(t, config, exec)
+	op := fixtures.Start(t, r)
+	task := fixtures.Assign(t, r, op.ID, "inspect")
+	select {
+	case call := <-calls:
+		t.Fatalf("dispatched to a busy agent: %+v", call)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	ready := time.Now()
+	catalog.Set(fixtures.ReadyAgent(fixtures.AgentID))
+	call := fixtures.Receive(t, calls)
+	delay := time.Since(ready)
+
+	if call.Call.TaskID != task.ID || call.Agent != fixtures.AgentID {
+		t.Fatalf("dispatched unexpected work: %+v", call)
+	}
+	// The safety tick is 1s and the queued-task recheck 5s; the change signal must win.
+	if delay > 500*time.Millisecond {
+		t.Fatalf("queued task waited %s after its agent became ready", delay)
+	}
+	call.Reply <- fixtures.Output("inspect")
 }

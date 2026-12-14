@@ -259,9 +259,26 @@ func (ReportStore) Get(context.Context, string) (reports.Report, error) {
 
 type AgentCatalog struct {
 	records atomic.Value
+	mu      sync.Mutex
+	changed chan struct{}
+	lists   atomic.Int32
 }
 
+// Changed closes after the next Set, like the controller's inventory signal.
+func (c *AgentCatalog) Changed() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.changed == nil {
+		c.changed = make(chan struct{})
+	}
+	return c.changed
+}
+
+// Lists counts Agents calls, so tests can assert an idle scheduler reads nothing.
+func (c *AgentCatalog) Lists() int32 { return c.lists.Load() }
+
 func (c *AgentCatalog) Agents(context.Context) ([]agents.Agent, error) {
+	c.lists.Add(1)
 	records, _ := c.records.Load().([]agents.Agent)
 	result := make([]agents.Agent, len(records))
 	for i, record := range records {
@@ -276,6 +293,12 @@ func (c *AgentCatalog) Set(records ...agents.Agent) {
 		snapshot[i] = record.Clone()
 	}
 	c.records.Store(snapshot)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.changed != nil {
+		close(c.changed)
+	}
+	c.changed = make(chan struct{})
 }
 
 type AgentSelectorFunc func(context.Context, operationworker.AgentSelection) (string, error)

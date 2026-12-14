@@ -36,6 +36,7 @@ func (r *Worker) acceptUpdate(s *operationState, next operations.Operation, err 
 	if err == nil && r.sharing != nil && len(next.Events) > after {
 		r.sharing.QueueOperationEvents(next.Events[after:])
 	}
+	s.settled = false
 	close(s.changed)
 	s.changed = make(chan struct{})
 	return err

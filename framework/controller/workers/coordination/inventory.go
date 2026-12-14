@@ -10,6 +10,9 @@ import (
 	agentmodel "github.com/defos-ai/commander/framework/domain/agents"
 )
 
+// Changed closes after the next inventory change, including heartbeats.
+func (c *Worker) Changed() <-chan struct{} { return c.state.Changed() }
+
 // Agents returns independent snapshots sorted by ID. Expired records are removed
 // by the lease registry; unconfirmed stop requests survive lease expiry.
 func (c *Worker) Agents(ctx context.Context) ([]agentmodel.Agent, error) {

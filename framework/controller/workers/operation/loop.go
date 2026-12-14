@@ -24,8 +24,11 @@ func (r *Worker) run() {
 	if r.ctx.Err() == nil {
 		r.resumeTasks()
 	}
-	ticker := time.NewTicker(100 * time.Millisecond)
+	// Scheduling is event-driven: requests, results and inventory changes wake
+	// the loop. The tick only paces retries and interrupted-task observation.
+	ticker := time.NewTicker(min(time.Second, r.observation.Interval))
 	defer ticker.Stop()
+	r.inventoryChanges = r.catalog.Changed()
 	for r.ctx.Err() == nil {
 		select {
 		case <-r.ctx.Done():
@@ -37,6 +40,13 @@ func (r *Worker) run() {
 		case <-r.wake:
 			r.retryResults()
 			r.observeInterruptedTasks()
+			r.dispatchQueued()
+		case <-r.inventoryChanges:
+			next := r.catalog.Changed()
+			if next == r.inventoryChanges {
+				next = nil // A stopped catalog stays closed; stop selecting it.
+			}
+			r.inventoryChanges, r.inventoryChanged = next, true
 			r.dispatchQueued()
 		case <-ticker.C:
 			r.retryResults()
@@ -58,6 +68,10 @@ func (r *Worker) run() {
 
 func (r *Worker) acceptResult(result taskResult) {
 	r.workers--
+	if !result.observation {
+		// A finished task frees capacity that queued tasks in any operation may use.
+		r.unsettleQueued()
+	}
 	if result.observation {
 		previous := r.observations[result.task.ID]
 		delete(r.observations, result.task.ID)

@@ -38,8 +38,12 @@ var (
 	ErrAlreadyRunning  = errors.New("operation worker is already running")
 )
 
+// AgentCatalog lists agents for scheduling. Changed closes after the inventory
+// changes and is replaced by a new channel; a closed channel that is never
+// replaced means the catalog has stopped and no further changes arrive.
 type AgentCatalog interface {
 	Agents(context.Context) ([]agentmodel.Agent, error)
+	Changed() <-chan struct{}
 }
 
 type OperationSharing interface {
@@ -67,6 +71,9 @@ type Dependencies struct {
 }
 
 type operationState struct {
+	// settled means the last scheduling pass left nothing to retry. Operation
+	// updates, finished tasks and scheduling-relevant inventory changes clear it.
+	settled        bool
 	sessionPending bool
 	operation      operations.Operation
 	changed        chan struct{}
@@ -94,11 +101,16 @@ type Worker struct {
 	pendingResults map[string]taskResult
 	observations   map[string]taskObservation
 	observation    ObservationSchedule
-	results        chan taskResult
-	workers        int
-	closeErr       error // written before done closes
-	done           chan struct{}
-	runState       atomic.Uint32
+	// Scheduling state, owned by the worker loop.
+	inventory        []agentmodel.Agent
+	inventoryChanges <-chan struct{}
+	inventoryChanged bool
+	lastSchedule     time.Time
+	results          chan taskResult
+	workers          int
+	closeErr         error // written before done closes
+	done             chan struct{}
+	runState         atomic.Uint32
 }
 
 func New(ctx context.Context, executor ActionExecutor, config Dependencies) (*Worker, error) {

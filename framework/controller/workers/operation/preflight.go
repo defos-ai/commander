@@ -10,17 +10,16 @@ import (
 	"github.com/defos-ai/commander/framework/domain/sessions"
 )
 
-func (r *Worker) refreshPreflight(ctx context.Context, state *operationState, records []agents.Agent) error {
-	var scopes []sessions.Scope
+func (r *Worker) refreshPreflight(ctx context.Context, state *operationState, pass *schedulingPass) error {
+	records := pass.records
 	if r.sessions != nil {
 		if err := r.reconcileSessions(ctx, state); err != nil {
 			return err
 		}
-		var err error
-		scopes, err = r.sessions.ScopeRecords(ctx)
-		if err != nil {
-			return err
-		}
+	}
+	scopes, err := r.scopes(ctx, pass)
+	if err != nil {
+		return err
 	}
 	preflight, err := state.operation.AssessPreflight(records, scopes)
 	if err != nil {
