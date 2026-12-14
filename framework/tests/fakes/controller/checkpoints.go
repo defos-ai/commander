@@ -43,6 +43,11 @@ func (store *CheckpointExecutions) Get(ctx context.Context, agentID, commandID s
 	return record, nil
 }
 
+func (store *CheckpointExecutions) Completed(ctx context.Context, agentID, commandID string) (bool, error) {
+	record, err := store.Get(ctx, agentID, commandID)
+	return record.Result != nil, err
+}
+
 func (store *CheckpointExecutions) SaveCheckpoint(ctx context.Context, agentID, commandID, name string, data json.RawMessage) error {
 	record, err := store.Get(ctx, agentID, commandID)
 	if err != nil {

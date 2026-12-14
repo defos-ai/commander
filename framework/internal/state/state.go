@@ -38,6 +38,7 @@ type State struct {
 	HeartbeatTimeout time.Duration
 	Pending          map[string]*PendingCommand
 	view             atomic.Pointer[view]
+	results          atomic.Pointer[view]
 }
 
 type view struct {
@@ -47,6 +48,7 @@ type view struct {
 func New(ctx context.Context, heartbeatTimeout time.Duration) *State {
 	s := &State{Context: ctx, HeartbeatTimeout: heartbeatTimeout, Pending: make(map[string]*PendingCommand)}
 	s.view.Store(&view{changed: make(chan struct{})})
+	s.results.Store(&view{changed: make(chan struct{})})
 	return s
 }
 
@@ -58,6 +60,18 @@ func (s *State) CheckOpen() error {
 }
 
 func (s *State) Changed() <-chan struct{} { return s.view.Load().changed }
+
+// ResultSaved closes after the next newly persisted action result. Unlike
+// Changed, it ignores heartbeats, so recovery waits can wake on it cheaply.
+// Waiters must also watch the controller context: Close does not signal it.
+func (s *State) ResultSaved() <-chan struct{} { return s.results.Load().changed }
+
+// NotifyResult belongs to the controller loop, like Notify.
+func (s *State) NotifyResult() {
+	previous := s.results.Load()
+	s.results.Store(&view{changed: make(chan struct{})})
+	close(previous.changed)
+}
 
 func (s *State) Close() {
 	for id, pending := range s.Pending {

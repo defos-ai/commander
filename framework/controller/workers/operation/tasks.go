@@ -152,6 +152,10 @@ func (r *Worker) finishTask(s *operationState, task operations.Task, result acti
 			outcome.Status = operations.TaskInterrupted
 		}
 	}
+	r.saveOutcome(s, outcome)
+}
+
+func (r *Worker) saveOutcome(s *operationState, outcome operations.TaskResult) {
 	// Preserve evidence and errors during shutdown, after the task context ends.
 	saveCtx, done := context.WithTimeout(context.WithoutCancel(r.ctx), 5*time.Second)
 	defer done()

@@ -34,20 +34,30 @@ func (c *Worker) RecoverAction(ctx context.Context, agentID string, call actionm
 	return c.recoverAction(ctx, agentID, call.TaskID, call)
 }
 
+// Recovery polls back off from recoveryPollInitial to recoveryPollMax. A newly
+// saved result wakes every waiter early, so backoff only delays noticing an
+// agent that stopped without reporting.
+const (
+	recoveryPollInitial = 250 * time.Millisecond
+	recoveryPollMax     = 5 * time.Second
+)
+
 func (c *Worker) recoverAction(ctx context.Context, agentID, commandID string, call actionmodel.ActionCall) (actionmodel.ActionOutput, error) {
 	if err := c.state.CheckOpen(); err != nil {
 		return actionmodel.ActionOutput{}, errors.Join(err, c.state.Context.Err())
 	}
 	ctx, done := c.inventoryContext(ctx)
 	defer done()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+	// Capture the signal before each read, so a result saved in between still wakes the wait.
+	saved := c.state.ResultSaved()
+	// Validate the saved request once. Later polls only ask whether a result
+	// exists and reload the full record when it does.
+	if output, finished, err := c.executionResult(ctx, agentID, commandID, call); finished || err != nil {
+		return output, err
+	}
+	delay := recoveryPollInitial
 	var unavailableSince time.Time
 	for {
-		output, finished, err := c.executionResult(ctx, agentID, commandID, call)
-		if finished || err != nil {
-			return output, err
-		}
 		// A completed result remains usable even after its agent disappears.
 		// Only inspect the lease after checking the durable execution record.
 		agent, err := c.Agent(ctx, agentID)
@@ -72,10 +82,25 @@ func (c *Worker) recoverAction(ctx context.Context, agentID, commandID string, c
 			}
 			return actionmodel.ActionOutput{}, errors.Join(executions.ErrIndeterminate, agentmodel.ErrAgentNotRunning)
 		}
+		timer := time.NewTimer(delay)
 		select {
-		case <-ticker.C:
+		case <-timer.C:
+			delay = min(2*delay, recoveryPollMax)
+		case <-saved:
+			timer.Stop()
 		case <-ctx.Done():
+			timer.Stop()
 			return actionmodel.ActionOutput{}, recoveryOutcomeError(ctx.Err())
+		}
+		saved = c.state.ResultSaved()
+		completed, err := c.executionStore.Completed(ctx, agentID, commandID)
+		if err != nil && !errors.Is(err, executions.ErrUnknownExecution) {
+			return actionmodel.ActionOutput{}, recoveryOutcomeError(fmt.Errorf("read execution status: %w", err))
+		}
+		if completed {
+			if output, finished, err := c.executionResult(ctx, agentID, commandID, call); finished || err != nil {
+				return output, err
+			}
 		}
 	}
 }

@@ -164,6 +164,15 @@ func (s *ExecutionFsStore) Get(ctx context.Context, agentID, commandID string) (
 	return decodeExecution(data, agentID, commandID)
 }
 
+// Completed reads the local record; file reads have no network cost to avoid.
+func (s *ExecutionFsStore) Completed(ctx context.Context, agentID, commandID string) (bool, error) {
+	record, err := s.Get(ctx, agentID, commandID)
+	if err != nil {
+		return false, err
+	}
+	return record.Result != nil, nil
+}
+
 func (s *ExecutionFsStore) path(ctx context.Context, agentID, commandID string) (string, error) {
 	if ctx == nil {
 		return "", errors.New("execution database requires a context")

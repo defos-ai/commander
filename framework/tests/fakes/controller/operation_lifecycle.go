@@ -47,6 +47,11 @@ func (s *LifecycleExecutions) Get(ctx context.Context, agentID, commandID string
 	return cloneLifecycleExecution(*record), nil
 }
 
+func (s *LifecycleExecutions) Completed(ctx context.Context, agentID, commandID string) (bool, error) {
+	record, err := s.Get(ctx, agentID, commandID)
+	return record.Result != nil, err
+}
+
 func (s *LifecycleExecutions) Complete(ctx context.Context, result messages.Message) error {
 	for {
 		if err := ctx.Err(); err != nil {

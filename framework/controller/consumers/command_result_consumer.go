@@ -94,6 +94,9 @@ func (c CommandResultConsumer) acceptActionResult(ctx context.Context, message m
 		return err
 	}
 	if stored.Result == nil {
+		if c.State.CheckOpen() == nil {
+			c.State.NotifyResult()
+		}
 		if err := c.observeActionCompletion(ctx, message, receivedAt); err != nil {
 			return err
 		}

@@ -44,8 +44,14 @@ func TestExecutionCheckpointsSurviveReopenAndCompletion(t *testing.T) {
 	if err := reopened.SaveCheckpoint(t.Context(), command.AgentID, command.ID, "package-selected", retry); err != nil {
 		t.Fatalf("identical checkpoint retry: %v", err)
 	}
+	if done, err := reopened.Completed(t.Context(), command.AgentID, command.ID); err != nil || done {
+		t.Fatalf("claimed execution reported completed=%t, error=%v", done, err)
+	}
 	if err := reopened.Complete(t.Context(), result); err != nil {
 		t.Fatal(err)
+	}
+	if done, err := reopened.Completed(t.Context(), command.AgentID, command.ID); err != nil || !done {
+		t.Fatalf("completed execution reported completed=%t, error=%v", done, err)
 	}
 	before, err := reopened.Get(t.Context(), command.AgentID, command.ID)
 	if err != nil {

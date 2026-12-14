@@ -16,6 +16,10 @@ func (s SavedCommand) Get(context.Context, string, string) (executions.Execution
 	return s.record, nil
 }
 
+func (s SavedCommand) Completed(context.Context, string, string) (bool, error) {
+	return s.record.Result != nil, nil
+}
+
 func (s SavedCommand) Claim(context.Context, messages.Message) (executions.Execution, bool, error) {
 	return s.record, false, nil
 }

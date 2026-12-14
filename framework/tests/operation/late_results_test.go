@@ -68,6 +68,61 @@ func TestInconclusiveLateObservationsPreserveInterruptedEvidence(t *testing.T) {
 	}
 }
 
+func TestInconclusiveObservationsBackOffToTheirCap(t *testing.T) {
+	config := fixtures.Config()
+	config.Observation = operationworker.ObservationSchedule{Interval: 50 * time.Millisecond, MaxInterval: 200 * time.Millisecond, MaxAge: time.Hour}
+	_, execution, _, _ := fixtures.InterruptedExecution(t, config)
+
+	received := fixtures.ObserveInconclusive(t, execution, 7)
+
+	// The worker loop ticks every 100ms, so gaps may exceed each delay by one tick.
+	minimum := []time.Duration{50, 100, 200, 200, 200, 200}
+	for i, want := range minimum {
+		gap := received[i+1].Sub(received[i])
+		if gap < want*time.Millisecond {
+			t.Fatalf("observation %d followed after %s, want at least %dms: %v", i+2, gap, want, received)
+		}
+		if gap > want*time.Millisecond+500*time.Millisecond {
+			t.Fatalf("observation %d waited %s, beyond its %dms delay: %v", i+2, gap, want, received)
+		}
+	}
+	if execution.Dispatches() != 1 {
+		t.Fatalf("inconclusive observations dispatched %d executions", execution.Dispatches())
+	}
+}
+
+func TestExpiredObservationFailsInterruptedTaskWithoutDispatch(t *testing.T) {
+	config := fixtures.Config()
+	config.Observation = operationworker.ObservationSchedule{Interval: 10 * time.Millisecond, MaxInterval: 40 * time.Millisecond, MaxAge: 500 * time.Millisecond}
+	r, execution, _, interrupted := fixtures.InterruptedExecution(t, config)
+	fixtures.ObserveInconclusive(t, execution, 2)
+	current, err := r.Get(t.Context(), interrupted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Tasks[0].Status != operations.TaskInterrupted {
+		t.Fatalf("observation ended before its maximum age: %+v", current.Tasks[0])
+	}
+	last := fixtures.ObserveLate(t, execution)
+	time.Sleep(time.Until(interrupted.Tasks[0].FinishedAt.Add(config.Observation.MaxAge)))
+
+	last.Reply <- fixtures.Inconclusive()
+	failed := fixtures.AwaitOperation(t, r, interrupted.ID, func(op operations.Operation) bool { return op.Tasks[0].Status == operations.TaskFailed })
+
+	task := failed.Tasks[0]
+	if task.ID != interrupted.Tasks[0].ID || task.Result != nil || !strings.Contains(task.Error, "outcome still unknown") || !strings.Contains(task.Error, executions.ErrIndeterminate.Error()) {
+		t.Fatalf("expired observation did not record an unknown outcome: %+v", task)
+	}
+	select {
+	case observation := <-execution.Observations():
+		t.Fatalf("a failed task was observed again: %+v", observation.Call)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if execution.Dispatches() != 1 {
+		t.Fatalf("expired observation dispatched %d executions", execution.Dispatches())
+	}
+}
+
 func TestLateExecutionFailureBecomesKnownOutcome(t *testing.T) {
 	r, execution, original, interrupted := fixtures.InterruptedExecution(t, fixtures.Config())
 	failure := &executions.CommandFailure{AgentID: original.Agent, CommandID: original.Call.TaskID,

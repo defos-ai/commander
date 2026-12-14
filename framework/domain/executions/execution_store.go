@@ -26,6 +26,10 @@ type ExecutionStore interface {
 	SaveCheckpoint(ctx context.Context, agentID, commandID, name string, data json.RawMessage) error
 	Complete(ctx context.Context, result messages.Message) error
 	Get(ctx context.Context, agentID, commandID string) (Execution, error)
+	// Completed reports whether Complete has saved a result, without loading the
+	// command, checkpoints or result. Recovery polls it; use Get to read the outcome.
+	// A missing execution returns ErrUnknownExecution.
+	Completed(ctx context.Context, agentID, commandID string) (bool, error)
 	// AppendLog retains an immutable observation separately from execution state.
 	// Identical ID/content replays succeed; conflicting reuse returns ErrLogConflict.
 	// Errors may follow a committed write: retry the same record or use GetLog to

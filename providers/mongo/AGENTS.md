@@ -50,6 +50,8 @@ artifact bytes and reports belong to the separate storage provider.
   to preserve number precision. Read and update their map inside one transaction;
   concurrent checkpoint writes or completion must retry against current state.
   Return failed commit confirmation to the caller for reconciliation.
+  `Completed` projects only `completed_at`, which `Complete` saves with the result;
+  keep recovery polling off the full document.
 - [`ExecutionMongoStore`](executions/logs.go) keeps immutable logs in separate
   `execution_logs` documents. JSON binary preserves timestamp nanoseconds and
   message bytes; validate ID and indexed provenance against the decoded payload.

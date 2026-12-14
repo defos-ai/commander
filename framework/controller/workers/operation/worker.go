@@ -62,6 +62,8 @@ type Dependencies struct {
 	// TaskTimeout bounds the initial wait for a dispatched command. Default: fifteen minutes.
 	// Interrupted executions remain observable after this deadline.
 	TaskTimeout time.Duration
+	// Observation bounds late-result checks for interrupted tasks; zero fields use defaults.
+	Observation ObservationSchedule
 }
 
 type operationState struct {
@@ -91,6 +93,7 @@ type Worker struct {
 	requests       chan func()
 	pendingResults map[string]taskResult
 	observations   map[string]taskObservation
+	observation    ObservationSchedule
 	results        chan taskResult
 	workers        int
 	closeErr       error // written before done closes
@@ -110,6 +113,10 @@ func New(ctx context.Context, executor ActionExecutor, config Dependencies) (*Wo
 	}
 	if config.TaskTimeout == 0 {
 		config.TaskTimeout = operations.DefaultTaskTimeout
+	}
+	observation, err := config.Observation.withDefaults()
+	if err != nil {
+		return nil, err
 	}
 	if config.OperationStore == nil {
 		return nil, errors.New("operation worker requires an operation store")
@@ -137,7 +144,7 @@ func New(ctx context.Context, executor ActionExecutor, config Dependencies) (*Wo
 	}
 	lifetime, cancel := context.WithCancel(ctx)
 	r := &Worker{sessions: config.Sessions, sharing: config.Sharing, catalog: config.AgentCatalog, capacity: config.Capacity, wake: make(chan struct{}, 1), requests: make(chan func()), results: make(chan taskResult), ctx: lifetime, cancel: cancel, executor: executor, store: config.OperationStore,
-		missions: config.MissionStore, reports: config.ReportStore, selector: config.AgentSelector, logger: config.Logger, states: make(map[string]*operationState), taskTimeout: config.TaskTimeout, done: make(chan struct{})}
+		missions: config.MissionStore, reports: config.ReportStore, selector: config.AgentSelector, logger: config.Logger, states: make(map[string]*operationState), taskTimeout: config.TaskTimeout, observation: observation, done: make(chan struct{})}
 	if err := r.recover(ctx); err != nil {
 		cancel()
 		return nil, err

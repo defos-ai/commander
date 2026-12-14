@@ -16,6 +16,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 const collection = "executions"
@@ -154,6 +155,26 @@ func (s *ExecutionMongoStore) Get(ctx context.Context, agentID, commandID string
 		return executions.Execution{}, err
 	}
 	return document.decode()
+}
+
+// Completed projects only the completion timestamp, which Complete saves
+// atomically with the result, so polling never transfers the full record.
+func (s *ExecutionMongoStore) Completed(ctx context.Context, agentID, commandID string) (bool, error) {
+	key, err := executionID(ctx, agentID, commandID)
+	if err != nil {
+		return false, err
+	}
+	var document struct {
+		CompletedAt *bsonvalue.Timestamp `bson:"completed_at,omitempty"`
+	}
+	projection := options.FindOne().SetProjection(bson.M{"_id": 1, "completed_at": 1})
+	if err := s.database.FindOne(ctx, collection, bson.M{"_id": key}, &document, projection); err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return false, executions.ErrUnknownExecution
+		}
+		return false, err
+	}
+	return document.CompletedAt != nil, nil
 }
 
 func executionID(ctx context.Context, agentID, commandID string) (string, error) {

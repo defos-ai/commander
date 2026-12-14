@@ -103,6 +103,11 @@ including workers whose `Run` has not started. No runtime loop starts in assembl
   Notify sharing after confirmed accepted operation transitions, using saved
   event identity rather than rebuilding groups from current continuation lists.
   Baseline recovered event history without forwarding it again.
+  Interrupted-task observation backs off per task under `ObservationSchedule`; after
+  `MaxAge` the next inconclusive observation fails the task without dispatching it.
+  Coordination recovery validates the saved request once, then polls only
+  `ExecutionStore.Completed` with backoff and wakes on `State.ResultSaved`;
+  never poll the full record or wake on heartbeat-driven `Changed`.
 
 `coordination.Worker.Apply` scopes event and secret mutation to its owner loop.
 Keep the supplied state inside that synchronous callback; events bind a local

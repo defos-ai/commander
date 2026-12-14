@@ -54,6 +54,13 @@ func TestExecutionMongoStoreReplayAndImmutableResult(t *testing.T) {
 			t.Fatalf("changed command was not rejected: %v", err)
 		}
 	}
+	if done, err := catalog.Completed(t.Context(), command.AgentID, command.ID); err != nil || done {
+		t.Fatalf("claimed execution reported completed=%t, error=%v", done, err)
+	}
+	missing := fixtures.ExecutionCommand(3)
+	if _, err := catalog.Completed(t.Context(), missing.AgentID, missing.ID); !errors.Is(err, executions.ErrUnknownExecution) {
+		t.Fatalf("missing execution completion check returned %v", err)
+	}
 	result := fixtures.ExecutionResult(command)
 	wrongWork := result
 	wrongWork.OperationID = "30000000-0000-4000-8000-000000000099"
@@ -66,6 +73,9 @@ func TestExecutionMongoStoreReplayAndImmutableResult(t *testing.T) {
 	completed, err := catalog.Get(t.Context(), command.AgentID, command.ID)
 	if err != nil || completed.Result == nil || !reflect.DeepEqual(*completed.Result, result) || completed.CompletedAt == nil || completed.CompletedAt.IsZero() {
 		t.Fatalf("terminal result was not preserved: %#v, error=%v", completed, err)
+	}
+	if done, err := catalog.Completed(t.Context(), command.AgentID, command.ID); err != nil || !done {
+		t.Fatalf("completed execution reported completed=%t, error=%v", done, err)
 	}
 	repeated := result
 	repeated.CreatedAt = repeated.CreatedAt.Add(time.Hour)

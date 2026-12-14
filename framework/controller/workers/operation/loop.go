@@ -59,12 +59,13 @@ func (r *Worker) run() {
 func (r *Worker) acceptResult(result taskResult) {
 	r.workers--
 	if result.observation {
+		previous := r.observations[result.task.ID]
 		delete(r.observations, result.task.ID)
 		var failure *executions.CommandFailure
 		if result.err != nil && !errors.As(result.err, &failure) {
 			// An observation error says nothing new about the remote execution.
 			// Retain the original interruption and retry without adding history.
-			r.observations[result.task.ID] = taskObservation{nextAttempt: time.Now().Add(taskObservationInterval)}
+			r.retryObservation(result.task, previous, result.err)
 			return
 		}
 	}
