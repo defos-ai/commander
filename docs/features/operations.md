@@ -106,7 +106,9 @@ hosts; exiting a remote Playground leaves the server deployment running.
 
 If a task reaches its deadline without a known result, its outcome becomes
 unknown; this does not prove the action stopped. Late results and artifacts can
-still be accepted. Before assigning replacement work, read the operation, task and
+still be accepted. The controller keeps checking for one at growing intervals; after
+24 hours without a result it marks the task `failed` as an unknown outcome and
+stops checking, without dispatching it again. Before assigning replacement work, read the operation, task and
 evidence to avoid repeating an external effect. Read saved state after an
 uncertain command or write before submitting again.
 
