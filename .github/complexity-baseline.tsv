@@ -35,7 +35,6 @@ gocognit	67	framework/agent/agent.go	(*Agent).work
 gocognit	38	framework/agent/environment/environment.go	(*Local).FindExecutable
 gocognit	35	framework/agent/secrets.go	(*secretRuntime).pending
 gocognit	39	framework/agent/secrets.go	(*secretRuntime).request
-gocognit	132	framework/agent/service.go	(*Agent).Serve
 gocognit	76	framework/agent/sessions.go	(*Agent).serveSessions
 gocognit	41	framework/controller/consumers/agent_event_consumer.go	(AgentEventConsumer).Consume
 gocognit	37	framework/controller/consumers/secret_event_consumer.go	(*SecretEventConsumer).deliver
@@ -155,7 +154,6 @@ gocyclo	16	framework/agent/questions.go	(*executionQuestions).Question
 gocyclo	22	framework/agent/secrets.go	(*secretRuntime).install
 gocyclo	25	framework/agent/secrets.go	(*secretRuntime).pending
 gocyclo	35	framework/agent/secrets.go	(*secretRuntime).request
-gocyclo	61	framework/agent/service.go	(*Agent).Serve
 gocyclo	22	framework/agent/sessions.go	(*Agent).prepareSession
 gocyclo	31	framework/agent/sessions.go	(*Agent).serveSessions
 gocyclo	25	framework/agent/transient_secrets.go	(*secretRuntime).receiveTransient
