@@ -241,60 +241,97 @@ func (s Scope) Validate() error {
 	seen := map[string]bool{}
 	active := ""
 	for _, r := range s.Records {
-		if !id.Valid(r.ID) || r.ScopeID != s.ID || seen[r.ID] || r.CreatedAt.IsZero() {
-			return ErrConflict
-		}
-		seen[r.ID] = true
-		if err := validateCreation(r.CommandID, r.OperationID, r.TaskID); err != nil {
+		if err := s.validateRecord(r, seen, active); err != nil {
 			return err
 		}
-		if r.OwnerAgentID != "" && !id.ValidAgent(r.OwnerAgentID) {
-			return ErrConflict
-		}
-		switch r.Disposition {
-		case Reserved, Active, Closing:
-			if active != "" || r.Release != nil {
-				return ErrConflict
-			}
+		seen[r.ID] = true
+		if r.Disposition != Released {
 			active = r.ID
-		case Released:
-			if r.Release == nil || r.Release.At.IsZero() || !id.Valid(r.Release.RequestID) {
-				return ErrConflict
-			}
-			switch r.Release.Reason {
-			case "closed":
-				if r.Observation == nil || r.Observation.State != "closed" || r.PendingControl == nil || r.PendingControl.RequestID != r.Release.RequestID {
-					return ErrConflict
-				}
-			case "abandoned":
-			case "cancelled_before_effect":
-				if r.OwnerAgentID != "" {
-					return ErrConflict
-				}
-			default:
-				return ErrConflict
-			}
-		default:
-			return ErrConflict
-		}
-		if r.Disposition == Active && r.Observation == nil || r.Disposition == Closing && r.PendingControl == nil {
-			return ErrConflict
-		}
-		if control := r.PendingControl; control != nil {
-			if control.Method != "close" || control.Reference != r.Reference || !id.Valid(control.RequestID) || control.Claim() != r.Claim() {
-				return ErrConflict
-			}
-		}
-		if r.Observation != nil {
-			if err := r.Observation.Validate(); err != nil {
-				return err
-			}
-			if r.Observation.Reference != r.Reference {
-				return ErrConflict
-			}
 		}
 	}
 	if active != s.Current {
+		return ErrConflict
+	}
+	return nil
+}
+
+// validateRecord checks one record against its scope and the records before
+// it; active names the earlier record that still holds the scope, if any.
+func (s Scope) validateRecord(r Record, seen map[string]bool, active string) error {
+	if !id.Valid(r.ID) || r.ScopeID != s.ID || seen[r.ID] || r.CreatedAt.IsZero() {
+		return ErrConflict
+	}
+	if err := validateCreation(r.CommandID, r.OperationID, r.TaskID); err != nil {
+		return err
+	}
+	if r.OwnerAgentID != "" && !id.ValidAgent(r.OwnerAgentID) {
+		return ErrConflict
+	}
+	if err := r.validateDisposition(active); err != nil {
+		return err
+	}
+	if err := r.validateControl(); err != nil {
+		return err
+	}
+	return r.validateObservation()
+}
+
+func (r Record) validateDisposition(active string) error {
+	switch r.Disposition {
+	case Reserved, Active, Closing:
+		if active != "" || r.Release != nil {
+			return ErrConflict
+		}
+		return nil
+	case Released:
+		return r.validateRelease()
+	default:
+		return ErrConflict
+	}
+}
+
+func (r Record) validateRelease() error {
+	if r.Release == nil || r.Release.At.IsZero() || !id.Valid(r.Release.RequestID) {
+		return ErrConflict
+	}
+	switch r.Release.Reason {
+	case "closed":
+		if r.Observation == nil || r.Observation.State != "closed" || r.PendingControl == nil || r.PendingControl.RequestID != r.Release.RequestID {
+			return ErrConflict
+		}
+	case "abandoned":
+	case "cancelled_before_effect":
+		if r.OwnerAgentID != "" {
+			return ErrConflict
+		}
+	default:
+		return ErrConflict
+	}
+	return nil
+}
+
+func (r Record) validateControl() error {
+	if r.Disposition == Active && r.Observation == nil || r.Disposition == Closing && r.PendingControl == nil {
+		return ErrConflict
+	}
+	control := r.PendingControl
+	if control == nil {
+		return nil
+	}
+	if control.Method != "close" || control.Reference != r.Reference || !id.Valid(control.RequestID) || control.Claim() != r.Claim() {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (r Record) validateObservation() error {
+	if r.Observation == nil {
+		return nil
+	}
+	if err := r.Observation.Validate(); err != nil {
+		return err
+	}
+	if r.Observation.Reference != r.Reference {
 		return ErrConflict
 	}
 	return nil

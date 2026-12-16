@@ -149,41 +149,55 @@ func validateYAML(node *yaml.Node, depth int) error {
 	}
 	switch node.Kind {
 	case yaml.MappingNode:
-		if node.Tag != "!!map" {
-			return errors.New("unsupported mapping tag")
-		}
-		seen := make(map[string]bool, len(node.Content)/2)
-		for i := 0; i < len(node.Content); i += 2 {
-			key, value := node.Content[i], node.Content[i+1]
-			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" || key.Anchor != "" {
-				return errors.New("mapping keys must be plain strings")
-			}
-			if seen[key.Value] {
-				return fmt.Errorf("duplicate key %q", key.Value)
-			}
-			seen[key.Value] = true
-			if depth == 0 && (key.Value == "responsibilities" || key.Value == "actions" || key.Value == "dependencies") {
-				if err := validateMetadataList(value, key.Value); err != nil {
-					return fmt.Errorf("%s: %w", key.Value, err)
-				}
-				continue
-			}
-			if depth == 0 && key.Value == "schema_version" {
-				if value.Kind != yaml.ScalarNode || value.Tag != "!!int" || value.Anchor != "" {
-					return errors.New("schema_version must be an integer")
-				}
-				continue
-			}
-			if err := validateYAML(value, depth+1); err != nil {
-				return fmt.Errorf("%s: %w", key.Value, err)
-			}
-		}
+		return validateYAMLMapping(node, depth)
 	case yaml.ScalarNode:
 		if node.Tag != "!!str" {
 			return errors.New("expected a string or mapping")
 		}
+		return nil
 	default:
 		return errors.New("expected a string or mapping")
+	}
+}
+
+func validateYAMLMapping(node *yaml.Node, depth int) error {
+	if node.Tag != "!!map" {
+		return errors.New("unsupported mapping tag")
+	}
+	seen := make(map[string]bool, len(node.Content)/2)
+	for i := 0; i < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		if key.Kind != yaml.ScalarNode || key.Tag != "!!str" || key.Anchor != "" {
+			return errors.New("mapping keys must be plain strings")
+		}
+		if seen[key.Value] {
+			return fmt.Errorf("duplicate key %q", key.Value)
+		}
+		seen[key.Value] = true
+		if err := validateYAMLEntry(key.Value, value, depth); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateYAMLEntry checks one mapping value; top-level metadata lists and the
+// schema version have their own shapes, everything else nests strings and maps.
+func validateYAMLEntry(key string, value *yaml.Node, depth int) error {
+	if depth == 0 && (key == "responsibilities" || key == "actions" || key == "dependencies") {
+		if err := validateMetadataList(value, key); err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		return nil
+	}
+	if depth == 0 && key == "schema_version" {
+		if value.Kind != yaml.ScalarNode || value.Tag != "!!int" || value.Anchor != "" {
+			return errors.New("schema_version must be an integer")
+		}
+		return nil
+	}
+	if err := validateYAML(value, depth+1); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
 	}
 	return nil
 }

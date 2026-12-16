@@ -54,6 +54,27 @@ func (request Request) EffectiveType() SecretType {
 }
 
 func (request Request) Validate() error {
+	if err := request.validateRecipient(); err != nil {
+		return err
+	}
+	if !validTime(request.RequestedAt) || !validTime(request.ExpiresAt) || !request.ExpiresAt.After(request.RequestedAt) {
+		return errors.New("secret request requires valid timestamps and a deadline after creation")
+	}
+	if request.Status == Pending {
+		if !request.ResolvedAt.IsZero() || request.Fulfillment != nil {
+			return errors.New("pending secret request must not have a resolution")
+		}
+		return nil
+	}
+	if err := request.validateSettlement(); err != nil {
+		return err
+	}
+	return request.validateFulfillment()
+}
+
+// validateRecipient checks who the request is for, what it asks for and, for
+// execution-scoped requests, which execution it belongs to.
+func (request Request) validateRecipient() error {
 	if !id.Valid(request.ID) || !id.ValidAgent(request.AgentID) || !id.ValidType(request.AgentType) {
 		return errors.New("secret request requires a canonical UUID and valid recipient identity and type")
 	}
@@ -69,15 +90,10 @@ func (request Request) Validate() error {
 			return errors.New("execution-scoped secret request requires canonical operation, task and command IDs")
 		}
 	}
-	if !validTime(request.RequestedAt) || !validTime(request.ExpiresAt) || !request.ExpiresAt.After(request.RequestedAt) {
-		return errors.New("secret request requires valid timestamps and a deadline after creation")
-	}
-	if request.Status == Pending {
-		if !request.ResolvedAt.IsZero() || request.Fulfillment != nil {
-			return errors.New("pending secret request must not have a resolution")
-		}
-		return nil
-	}
+	return nil
+}
+
+func (request Request) validateSettlement() error {
 	if !validTime(request.ResolvedAt) || request.ResolvedAt.Before(request.RequestedAt) {
 		return errors.New("settled secret request requires a resolution time at or after creation")
 	}
@@ -93,20 +109,28 @@ func (request Request) Validate() error {
 	default:
 		return errors.New("invalid secret request status")
 	}
-	if request.Status == Fulfilled {
-		value := request.Fulfillment
-		if value == nil || !id.Valid(value.DeliveryID) {
-			return errors.New("fulfilled secret request requires its delivery ID")
+	return nil
+}
+
+func (request Request) validateFulfillment() error {
+	value := request.Fulfillment
+	if request.Status != Fulfilled {
+		if value != nil {
+			return errors.New("unfulfilled secret request must not have fulfillment data")
 		}
-		if kind == SecretTransient {
-			if value.SecretID != "" || value.SecretVersion != 0 {
-				return errors.New("transient fulfillment must not identify a reusable secret")
-			}
-		} else if !id.Valid(value.SecretID) || value.SecretVersion == 0 {
-			return errors.New("reusable fulfillment requires secret identity and version")
+		return nil
+	}
+	if value == nil || !id.Valid(value.DeliveryID) {
+		return errors.New("fulfilled secret request requires its delivery ID")
+	}
+	if request.EffectiveType() == SecretTransient {
+		if value.SecretID != "" || value.SecretVersion != 0 {
+			return errors.New("transient fulfillment must not identify a reusable secret")
 		}
-	} else if request.Fulfillment != nil {
-		return errors.New("unfulfilled secret request must not have fulfillment data")
+		return nil
+	}
+	if !id.Valid(value.SecretID) || value.SecretVersion == 0 {
+		return errors.New("reusable fulfillment requires secret identity and version")
 	}
 	return nil
 }

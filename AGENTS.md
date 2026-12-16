@@ -22,6 +22,12 @@ The user's current instructions take precedence over repository guidance.
   compatibility aliases unless the task needs them.
 - Use clear names and short functions. Comment non-obvious constraints rather
   than repeating signatures or code. Prefer links to source over copied inventories.
+- `TestCIComplexity` in [.github/tests](.github/tests/complexity_test.go) fails
+  non-test functions over gocyclo 15 or gocognit 30 unless
+  [the baseline](.github/complexity-baseline.tsv) lists them, and fails listed
+  functions that grow. Split by responsibility rather than into numbered chunks,
+  then tighten the baseline with its update mode. Never add or raise an entry to
+  pass; explain any unavoidable manual entry in review.
 - Maintain one root `.gitignore`. Keep environment files and generated/runtime
   output untracked. Ignore rules do not remove tracked files or secrets from history;
   never print credentials in diagnostics.
