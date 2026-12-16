@@ -361,6 +361,7 @@ type Change struct {
 }
 
 // Apply is the shared closed set of lifecycle transitions, used under a provider lock.
+// Each transition validates the resulting scope; idempotent replays return early.
 func (s *Scope) Apply(c Change) error {
 	if !id.Valid(c.ScopeID) || !id.Valid(c.ID) || c.At.IsZero() {
 		return ErrConflict
@@ -371,31 +372,9 @@ func (s *Scope) Apply(c Change) error {
 	if s.ID != c.ScopeID {
 		return ErrConflict
 	}
-	index := -1
-	for i := range s.Records {
-		if s.Records[i].ID == c.ID {
-			index = i
-			break
-		}
-	}
+	index := s.index(c.ID)
 	if c.Kind == Reserve {
-		if err := validateCreation(c.CommandID, c.OperationID, c.TaskID); err != nil {
-			return err
-		}
-		if index >= 0 {
-			if !s.Records[index].CreatedBy(c.CommandID, c.OperationID, c.TaskID) {
-				return ErrConflict
-			}
-			return nil
-		}
-		if s.Current != "" {
-			return ErrScopeReserved
-		}
-		s.Records = append(s.Records, Record{Reference: Reference{ID: c.ID, ScopeID: c.ScopeID},
-			CommandID: c.CommandID, OperationID: c.OperationID, TaskID: c.TaskID,
-			Disposition: Reserved, CreatedAt: c.At})
-		s.Current = c.ID
-		return s.Validate()
+		return s.reserve(c, index)
 	}
 	if index < 0 {
 		return ErrUnknownSession
@@ -403,86 +382,159 @@ func (s *Scope) Apply(c Change) error {
 	r := &s.Records[index]
 	switch c.Kind {
 	case Bind:
-		if err := r.Available(); err != nil {
-			return err
-		}
-		if !id.ValidAgent(c.OwnerAgentID) || r.OwnerAgentID != "" && r.OwnerAgentID != c.OwnerAgentID || !r.CreatedBy(c.CommandID, c.OperationID, c.TaskID) {
-			return ErrConflict
-		}
-		r.OwnerAgentID = c.OwnerAgentID
+		return s.bind(r, c)
 	case Observe:
-		if c.Observation == nil || c.Observation.Reference != r.Reference {
-			return ErrConflict
-		}
-		if err := c.Observation.Validate(); err != nil {
-			return err
-		}
-		if r.Release != nil && r.Release.Reason == "closed" {
-			return nil // The persisted close receipt is terminal evidence.
-		}
-		if r.Observation == nil || c.Observation.Revision > r.Observation.Revision {
-			v := c.Observation.Clone()
-			v.Disposition = ""
-			v.ReleaseReason = ""
-			r.Observation = &v
-		}
-		if r.Disposition == Reserved {
-			r.Disposition = Active
-		}
+		return s.observe(r, c)
 	case RequestClose:
-		if c.Control == nil || c.Control.Reference != r.Reference || c.Control.Method != "close" || !id.Valid(c.Control.RequestID) {
-			return ErrConflict
-		}
-		if r.Disposition == Released {
-			return nil
-		}
-		if c.Control.Claim() != r.Claim() {
-			return ErrConflict
-		}
-		if r.PendingControl == nil {
-			v := c.Control.Clone()
-			r.PendingControl = &v
-		}
-		r.Disposition = Closing
+		return s.requestClose(r, c)
 	case ConfirmClose:
-		if c.Control == nil || r.PendingControl == nil || c.Control.Method != "close" || c.Control.Claim() != r.Claim() || c.Control.RequestID != r.PendingControl.RequestID || c.Control.Reference != r.Reference || c.Observation == nil || c.Observation.Reference != r.Reference || c.Observation.State != "closed" {
-			return ErrConflict
-		}
-		if r.Disposition == Released {
-			return nil
-		}
-		if err := c.Observation.Validate(); err != nil {
-			return err
-		}
-		v := c.Observation.Clone()
-		r.Observation = &v
-		r.Disposition = Released
-		r.Release = &Release{Reason: "closed", RequestID: c.Control.RequestID, At: c.At}
-		s.Current = ""
+		return s.confirmClose(r, c)
 	case Abandon, CancelBeforeEffect:
-		if r.Disposition == Released {
-			return nil
-		}
-		if c.Control == nil || !id.Valid(c.Control.RequestID) {
-			return ErrConflict
-		}
-		if c.Kind == Abandon && (c.Control.Reference != r.Reference || c.Control.Method != "abandon") {
-			return ErrConflict
-		}
-		reason := "abandoned"
-		if c.Kind == CancelBeforeEffect {
-			if r.OwnerAgentID != "" {
-				return ErrConflict
-			}
-			reason = "cancelled_before_effect"
-		}
-		r.Disposition = Released
-		r.Release = &Release{Reason: reason, RequestID: c.Control.RequestID, At: c.At}
-		s.Current = ""
+		return s.release(r, c)
 	default:
 		return fmt.Errorf("unknown session change %q", c.Kind)
 	}
+}
+
+func (s Scope) index(sessionID string) int {
+	for i := range s.Records {
+		if s.Records[i].ID == sessionID {
+			return i
+		}
+	}
+	return -1
+}
+
+// reserve claims the scope for a new identity; replaying the same creation is a no-op.
+func (s *Scope) reserve(c Change, index int) error {
+	if err := validateCreation(c.CommandID, c.OperationID, c.TaskID); err != nil {
+		return err
+	}
+	if index >= 0 {
+		if !s.Records[index].CreatedBy(c.CommandID, c.OperationID, c.TaskID) {
+			return ErrConflict
+		}
+		return nil
+	}
+	if s.Current != "" {
+		return ErrScopeReserved
+	}
+	s.Records = append(s.Records, Record{Reference: Reference{ID: c.ID, ScopeID: c.ScopeID},
+		CommandID: c.CommandID, OperationID: c.OperationID, TaskID: c.TaskID,
+		Disposition: Reserved, CreatedAt: c.At})
+	s.Current = c.ID
 	return s.Validate()
+}
+
+func (s *Scope) bind(r *Record, c Change) error {
+	if err := r.Available(); err != nil {
+		return err
+	}
+	if !id.ValidAgent(c.OwnerAgentID) || r.OwnerAgentID != "" && r.OwnerAgentID != c.OwnerAgentID || !r.CreatedBy(c.CommandID, c.OperationID, c.TaskID) {
+		return ErrConflict
+	}
+	r.OwnerAgentID = c.OwnerAgentID
+	return s.Validate()
+}
+
+// observe keeps the newest observation and activates a reserved record.
+func (s *Scope) observe(r *Record, c Change) error {
+	if c.Observation == nil || c.Observation.Reference != r.Reference {
+		return ErrConflict
+	}
+	if err := c.Observation.Validate(); err != nil {
+		return err
+	}
+	if r.Release != nil && r.Release.Reason == "closed" {
+		return nil // The persisted close receipt is terminal evidence.
+	}
+	if r.Observation == nil || c.Observation.Revision > r.Observation.Revision {
+		v := c.Observation.Clone()
+		v.Disposition = ""
+		v.ReleaseReason = ""
+		r.Observation = &v
+	}
+	if r.Disposition == Reserved {
+		r.Disposition = Active
+	}
+	return s.Validate()
+}
+
+// requestClose records the first close request; later requests keep it.
+func (s *Scope) requestClose(r *Record, c Change) error {
+	if c.Control == nil || c.Control.Reference != r.Reference || c.Control.Method != "close" || !id.Valid(c.Control.RequestID) {
+		return ErrConflict
+	}
+	if r.Disposition == Released {
+		return nil
+	}
+	if c.Control.Claim() != r.Claim() {
+		return ErrConflict
+	}
+	if r.PendingControl == nil {
+		v := c.Control.Clone()
+		r.PendingControl = &v
+	}
+	r.Disposition = Closing
+	return s.Validate()
+}
+
+// confirmClose releases the scope with the owner's receipt for the pending close.
+func (s *Scope) confirmClose(r *Record, c Change) error {
+	if !r.confirmsClose(c) {
+		return ErrConflict
+	}
+	if r.Disposition == Released {
+		return nil
+	}
+	if err := c.Observation.Validate(); err != nil {
+		return err
+	}
+	v := c.Observation.Clone()
+	r.Observation = &v
+	r.Disposition = Released
+	r.Release = &Release{Reason: "closed", RequestID: c.Control.RequestID, At: c.At}
+	s.Current = ""
+	return s.Validate()
+}
+
+// confirmsClose reports whether c is a closed observation answering r's pending close.
+func (r Record) confirmsClose(c Change) bool {
+	return c.Control != nil && r.PendingControl != nil && c.Control.Method == "close" &&
+		c.Control.Claim() == r.Claim() && c.Control.RequestID == r.PendingControl.RequestID &&
+		c.Control.Reference == r.Reference && c.Observation != nil &&
+		c.Observation.Reference == r.Reference && c.Observation.State == "closed"
+}
+
+// release ends the record without close evidence, by abandonment or cancellation.
+func (s *Scope) release(r *Record, c Change) error {
+	if r.Disposition == Released {
+		return nil
+	}
+	if c.Control == nil || !id.Valid(c.Control.RequestID) {
+		return ErrConflict
+	}
+	reason, err := r.releaseReason(c)
+	if err != nil {
+		return err
+	}
+	r.Disposition = Released
+	r.Release = &Release{Reason: reason, RequestID: c.Control.RequestID, At: c.At}
+	s.Current = ""
+	return s.Validate()
+}
+
+func (r Record) releaseReason(c Change) (string, error) {
+	if c.Kind == Abandon {
+		if c.Control.Reference != r.Reference || c.Control.Method != "abandon" {
+			return "", ErrConflict
+		}
+		return "abandoned", nil
+	}
+	if r.OwnerAgentID != "" {
+		return "", ErrConflict
+	}
+	return "cancelled_before_effect", nil
 }
 
 type Store interface {

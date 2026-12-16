@@ -71,41 +71,61 @@ func (o *Operation) AskQuestion(question Question, version uint64) error {
 	if question.CommandID != "" && version != 0 {
 		return ErrOperationConflict
 	}
-	for _, existing := range o.Questions {
-		if question.CommandID != "" && existing.CommandID == question.CommandID && existing.Key == question.Key {
-			if existing.TaskID != question.TaskID || existing.Text != question.Text || !slices.Equal(existing.Options, question.Options) {
-				return ErrOperationConflict
-			}
-			return nil
-		}
-		if existing.ID == question.ID {
-			return ErrOperationConflict
-		}
+	replayed, err := o.replayedQuestion(question)
+	if replayed || err != nil {
+		return err
 	}
-	if question.TaskID != "" {
-		i := taskIndex(o, question.TaskID)
-		if i < 0 {
-			return ErrUnknownTask
-		}
-		task := &o.Tasks[i]
-		if question.CommandID != "" {
-			if task.Status != TaskRunning || task.CommandID != question.CommandID {
-				return ErrOperationConflict
-			}
-		} else {
-			c := task.Continuation
-			if version == 0 || c == nil || c.Version != version || c.Status != ContinuationPending || c.DecisionBy != DecisionModel {
-				return fmt.Errorf("only a pending model decision can request operator intervention: %w", ErrContinuationConflict)
-			}
-			c.DecisionBy, c.Status, c.QuestionID = DecisionUser, ContinuationWaiting, question.ID
-			c.Version++
-		}
+	if err := o.pauseQuestionTask(question, version); err != nil {
+		return err
 	}
 	question.Options = append([]string(nil), question.Options...)
 	o.Questions = append(o.Questions, question)
 	o.RefreshStatus()
 	o.AppendEvent(QuestionAsked, question.TaskID, question.ID, "Operator intervention requested")
 	o.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+// replayedQuestion reports whether an execution already asked this question by
+// key, and rejects a different question reusing that key or the question ID.
+func (o Operation) replayedQuestion(question Question) (bool, error) {
+	for _, existing := range o.Questions {
+		if question.CommandID != "" && existing.CommandID == question.CommandID && existing.Key == question.Key {
+			if existing.TaskID != question.TaskID || existing.Text != question.Text || !slices.Equal(existing.Options, question.Options) {
+				return false, ErrOperationConflict
+			}
+			return true, nil
+		}
+		if existing.ID == question.ID {
+			return false, ErrOperationConflict
+		}
+	}
+	return false, nil
+}
+
+// pauseQuestionTask checks the question's task and hands a pending model decision
+// to the operator. It is the last check before the question is recorded.
+func (o *Operation) pauseQuestionTask(question Question, version uint64) error {
+	if question.TaskID == "" {
+		return nil
+	}
+	i := taskIndex(o, question.TaskID)
+	if i < 0 {
+		return ErrUnknownTask
+	}
+	task := &o.Tasks[i]
+	if question.CommandID != "" {
+		if task.Status != TaskRunning || task.CommandID != question.CommandID {
+			return ErrOperationConflict
+		}
+		return nil
+	}
+	c := task.Continuation
+	if version == 0 || c == nil || c.Version != version || c.Status != ContinuationPending || c.DecisionBy != DecisionModel {
+		return fmt.Errorf("only a pending model decision can request operator intervention: %w", ErrContinuationConflict)
+	}
+	c.DecisionBy, c.Status, c.QuestionID = DecisionUser, ContinuationWaiting, question.ID
+	c.Version++
 	return nil
 }
 
@@ -151,51 +171,67 @@ func (o *Operation) AnswerQuestion(questionID, answer string, answeredBy AnswerO
 	if err := answeredBy.Validate(); err != nil {
 		return err
 	}
-	for i := range o.Questions {
-		question := &o.Questions[i]
-		if question.ID != questionID {
-			continue
-		}
-		switch question.Status {
-		case QuestionAnswered:
-			return ErrQuestionAnswered
-		case QuestionPending:
-		default:
-			return errors.New("question is not pending")
-		}
-		if question.CommandID != "" && (len(answer) > MaxExecutionQuestionAnswerBytes || !utf8.ValidString(answer)) {
-			return errors.New("execution question answer must be valid UTF-8 of at most 8192 bytes")
-		}
-		now := time.Now().UTC()
-		if question.FallbackAt.IsZero() {
-			return errors.New("question has no model fallback time")
-		}
-		if answeredBy == AnswerModel && now.Before(question.FallbackAt) {
-			return ErrQuestionOperatorWaiting
-		}
-		if question.TaskID != "" {
-			i := taskIndex(o, question.TaskID)
-			if i < 0 {
-				return errors.New("question task is missing")
-			}
-			if question.CommandID != "" {
-				if o.Tasks[i].CommandID != question.CommandID {
-					return errors.New("question does not match its execution command")
-				}
-			} else {
-				c := o.Tasks[i].Continuation
-				if c == nil || c.QuestionID != question.ID || c.DecisionBy != DecisionUser || c.Status != ContinuationWaiting {
-					return errors.New("question does not match the waiting continuation")
-				}
-				c.DecisionBy, c.Status = DecisionModel, ContinuationPending
-				c.Version++
-			}
-		}
-		question.Status, question.Answer, question.AnsweredAt, question.AnsweredBy = QuestionAnswered, answer, &now, answeredBy
-		o.RefreshStatus()
-		o.AppendEvent(QuestionAnsweredEvent, "", question.ID, "Answer received; planning can continue")
-		o.UpdatedAt = time.Now().UTC()
+	index := slices.IndexFunc(o.Questions, func(q Question) bool { return q.ID == questionID })
+	if index < 0 {
+		return ErrUnknownQuestion
+	}
+	question := &o.Questions[index]
+	now := time.Now().UTC()
+	if err := question.acceptsAnswer(answer, answeredBy, now); err != nil {
+		return err
+	}
+	if err := o.resumeQuestionTask(*question); err != nil {
+		return err
+	}
+	question.Status, question.Answer, question.AnsweredAt, question.AnsweredBy = QuestionAnswered, answer, &now, answeredBy
+	o.RefreshStatus()
+	o.AppendEvent(QuestionAnsweredEvent, "", question.ID, "Answer received; planning can continue")
+	o.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+// acceptsAnswer checks that a pending question may take this answer from this origin now.
+func (q Question) acceptsAnswer(answer string, answeredBy AnswerOrigin, now time.Time) error {
+	switch q.Status {
+	case QuestionAnswered:
+		return ErrQuestionAnswered
+	case QuestionPending:
+	default:
+		return errors.New("question is not pending")
+	}
+	if q.CommandID != "" && (len(answer) > MaxExecutionQuestionAnswerBytes || !utf8.ValidString(answer)) {
+		return errors.New("execution question answer must be valid UTF-8 of at most 8192 bytes")
+	}
+	if q.FallbackAt.IsZero() {
+		return errors.New("question has no model fallback time")
+	}
+	if answeredBy == AnswerModel && now.Before(q.FallbackAt) {
+		return ErrQuestionOperatorWaiting
+	}
+	return nil
+}
+
+// resumeQuestionTask checks the question's task and hands a waiting continuation
+// back to the model. It is the last check before the answer is recorded.
+func (o *Operation) resumeQuestionTask(question Question) error {
+	if question.TaskID == "" {
 		return nil
 	}
-	return ErrUnknownQuestion
+	i := taskIndex(o, question.TaskID)
+	if i < 0 {
+		return errors.New("question task is missing")
+	}
+	if question.CommandID != "" {
+		if o.Tasks[i].CommandID != question.CommandID {
+			return errors.New("question does not match its execution command")
+		}
+		return nil
+	}
+	c := o.Tasks[i].Continuation
+	if c == nil || c.QuestionID != question.ID || c.DecisionBy != DecisionUser || c.Status != ContinuationWaiting {
+		return errors.New("question does not match the waiting continuation")
+	}
+	c.DecisionBy, c.Status = DecisionModel, ContinuationPending
+	c.Version++
+	return nil
 }

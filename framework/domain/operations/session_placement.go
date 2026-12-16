@@ -41,45 +41,55 @@ func (o Operation) SessionPlacement(task Task, records []agents.Agent, scopes []
 		return result
 	}
 	if owner == "" {
-		seen, compatible := false, false
-		for _, record := range records {
-			for _, a := range record.Actions {
-				if a.Name == task.ActionName {
-					seen = true
-					compatible = compatible || task.MatchesSessionMode(a.SessionMode)
-				}
-			}
-		}
-		if seen && !compatible {
-			result.Reason = "action_session_contract_changed"
-		}
+		result.Reason = unownedPlacementReason(task, records)
 		return result
 	}
+	index := slices.IndexFunc(records, func(record agents.Agent) bool { return record.ID == owner })
+	if index < 0 {
+		result.Reason = "owner_unavailable"
+		return result
+	}
+	return ownerPlacement(task, records[index], result)
+}
+
+// unownedPlacementReason blocks a task only when every advertised action contract
+// for it is incompatible with the task's session mode.
+func unownedPlacementReason(task Task, records []agents.Agent) string {
+	seen, compatible := false, false
 	for _, record := range records {
-		if record.ID != owner {
-			continue
-		}
-		if record.Stale || record.Status != agents.AgentReady && record.Status != agents.AgentWorking {
-			result.Reason = "owner_unavailable"
-			return result
-		}
 		for _, a := range record.Actions {
 			if a.Name == task.ActionName {
-				if !task.MatchesSessionMode(a.SessionMode) {
-					result.Reason = "action_session_contract_changed"
-					return result
-				}
-				assessment := AssessAgentAction(record, a)
-				result.Reason = assessment.Reason
-				result.AgentType = assessment.AgentType
-				result.MissingRequirements = slices.Clone(assessment.MissingRequirements)
-				return result
+				seen = true
+				compatible = compatible || task.MatchesSessionMode(a.SessionMode)
 			}
 		}
+	}
+	if seen && !compatible {
+		return "action_session_contract_changed"
+	}
+	return ""
+}
+
+// ownerPlacement assesses the session owner, which is the task's only candidate.
+func ownerPlacement(task Task, owner agents.Agent, result TaskPlacement) TaskPlacement {
+	if owner.Stale || owner.Status != agents.AgentReady && owner.Status != agents.AgentWorking {
+		result.Reason = "owner_unavailable"
+		return result
+	}
+	index := slices.IndexFunc(owner.Actions, func(a actions.Action) bool { return a.Name == task.ActionName })
+	if index < 0 {
 		result.Reason = "session owner does not provide the action"
 		return result
 	}
-	result.Reason = "owner_unavailable"
+	a := owner.Actions[index]
+	if !task.MatchesSessionMode(a.SessionMode) {
+		result.Reason = "action_session_contract_changed"
+		return result
+	}
+	assessment := AssessAgentAction(owner, a)
+	result.Reason = assessment.Reason
+	result.AgentType = assessment.AgentType
+	result.MissingRequirements = slices.Clone(assessment.MissingRequirements)
 	return result
 }
 
