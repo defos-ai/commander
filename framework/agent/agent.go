@@ -267,25 +267,8 @@ func (a *Agent) work(ctx context.Context, call ActionCall, commandID string, fro
 	if err := call.Validate(); err != nil {
 		return ActionOutput{}, err
 	}
-	executionContext := action.WithExecution(ctx, action.Execution{CommandID: commandID, OperationID: call.OperationID, TaskID: call.TaskID})
-	executionContext, cancelExecution := context.WithCancel(executionContext)
-	var sharedDataProvider action.SharedDataProvider
-	var inbox *executionDataInbox
-	if fromServer && call.OperationID != "" {
-		if client, ok := ctx.Value(sharedDataClientKey{}).(*sharedDataClient); ok && client != nil {
-			// Bind before announcing work so the controller can deliver immediately.
-			inbox = client.bind(executionContext, commandID, call.OperationID, call.TaskID)
-			sharedDataProvider = inbox
-		}
-	}
-	endContext := func() {
-		cancelExecution()
-		if inbox != nil {
-			inbox.close()
-		}
-	}
+	executionContext, endContext := startExecution(ctx, call, commandID, fromServer)
 	defer endContext()
-	executionContext = action.WithSharedData(executionContext, sharedDataProvider)
 	started := false
 	workErr = a.stateChange(ctx, func(next *agentState) error {
 		if next.status != AgentReady || next.serving && !fromServer {
@@ -314,60 +297,116 @@ func (a *Agent) work(ctx context.Context, call ActionCall, commandID string, fro
 	for _, t := range a.config.Actions {
 		description := a.describeAction(t.Action())
 		if description.Name == call.ActionName {
-			if err := a.prepareSession(ctx, call, commandID, fromServer, description.SessionMode); err != nil {
-				return ActionOutput{}, err
-			}
-			if description.Status != action.Ready {
-				return ActionOutput{}, fmt.Errorf("action %q is not ready; run discovery first", call.ActionName)
-			}
-			input := append(json.RawMessage(nil), call.Input...)
-			if len(input) == 0 {
-				input = json.RawMessage(`{}`)
-			}
-			var checkpoints action.CheckpointProvider
-			var questions action.QuestionProvider
-			var logs action.LogProvider
-			if fromServer {
-				if client, ok := ctx.Value(checkpointClientKey{}).(*checkpointClient); ok && client != nil {
-					checkpoints = &executionCheckpoints{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID}
-				}
-				if client, ok := ctx.Value(questionClientKey{}).(*questionClient); ok && client != nil {
-					questions = &executionQuestions{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID,
-						deadline: consumers.CommandDeadline(executionContext)}
-				}
-				if client, ok := ctx.Value(logClientKey{}).(*logClient); ok && client != nil {
-					logs = &executionLogs{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID, actionName: description.Name}
-				}
-			}
-			executionContext = action.WithCheckpoints(executionContext, checkpoints)
-			executionContext = action.WithQuestions(executionContext, questions)
-			executionContext = action.WithLogs(executionContext, logs)
-			executionContext = action.WithSession(executionContext, call.Session)
-			var waits *workSecretWaits
-			if fromServer {
-				waits = &workSecretWaits{agent: a, context: executionContext, commandID: commandID,
-					announce: announce, counts: make(map[string]int)}
-			}
-			endExecution := func() {
-				endContext()
-				waits.finish()
-			}
-			defer endExecution()
-			result, err := t.Run(a.secretContext(executionContext, description, waits), input)
-			endExecution()
-			if err != nil {
-				return ActionOutput{}, err
-			}
-			if err := ctx.Err(); err != nil {
-				return ActionOutput{}, err
-			}
-			if result.Session != nil && (call.Session == nil || result.Session.Reference != call.Session.Reference) {
-				return ActionOutput{}, errors.New("action returned a session outside its execution binding")
-			}
-			return a.packageOutput(ctx, call.ActionName, result, commandID)
+			run := actionRun{executor: t, description: description, call: call, commandID: commandID,
+				fromServer: fromServer, announce: announce, endContext: endContext}
+			return a.runAction(ctx, executionContext, run)
 		}
 	}
 	return ActionOutput{}, fmt.Errorf("unknown action: %s", call.ActionName)
+}
+
+// startExecution binds the execution identity and, for server operation work, a
+// shared-data inbox. The returned function ends the execution context and inbox.
+func startExecution(ctx context.Context, call ActionCall, commandID string, fromServer bool) (context.Context, func()) {
+	executionContext := action.WithExecution(ctx, action.Execution{CommandID: commandID, OperationID: call.OperationID, TaskID: call.TaskID})
+	executionContext, cancelExecution := context.WithCancel(executionContext)
+	var sharedDataProvider action.SharedDataProvider
+	var inbox *executionDataInbox
+	if fromServer && call.OperationID != "" {
+		if client, ok := ctx.Value(sharedDataClientKey{}).(*sharedDataClient); ok && client != nil {
+			// Bind before announcing work so the controller can deliver immediately.
+			inbox = client.bind(executionContext, commandID, call.OperationID, call.TaskID)
+			sharedDataProvider = inbox
+		}
+	}
+	endContext := func() {
+		cancelExecution()
+		if inbox != nil {
+			inbox.close()
+		}
+	}
+	return action.WithSharedData(executionContext, sharedDataProvider), endContext
+}
+
+// actionRun is one started execution of a described action.
+type actionRun struct {
+	executor    action.Executor
+	description actionmodel.Action
+	call        ActionCall
+	commandID   string
+	fromServer  bool
+	announce    func(context.Context, AgentSnapshot) error
+	endContext  func()
+}
+
+// runAction prepares the session, runs the action with its execution providers
+// and packages the output. The execution ends before the output is checked.
+func (a *Agent) runAction(ctx, executionContext context.Context, run actionRun) (ActionOutput, error) {
+	call, description := run.call, run.description
+	if err := a.prepareSession(ctx, call, run.commandID, run.fromServer, description.SessionMode); err != nil {
+		return ActionOutput{}, err
+	}
+	if description.Status != action.Ready {
+		return ActionOutput{}, fmt.Errorf("action %q is not ready; run discovery first", call.ActionName)
+	}
+	input := append(json.RawMessage(nil), call.Input...)
+	if len(input) == 0 {
+		input = json.RawMessage(`{}`)
+	}
+	executionContext = withExecutionProviders(ctx, executionContext, call, run.commandID, description.Name, run.fromServer)
+	executionContext = action.WithSession(executionContext, call.Session)
+	var waits *workSecretWaits
+	if run.fromServer {
+		waits = &workSecretWaits{agent: a, context: executionContext, commandID: run.commandID,
+			announce: run.announce, counts: make(map[string]int)}
+	}
+	endExecution := func() {
+		run.endContext()
+		waits.finish()
+	}
+	defer endExecution()
+	result, err := run.executor.Run(a.secretContext(executionContext, description, waits), input)
+	endExecution()
+	if err != nil {
+		return ActionOutput{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ActionOutput{}, err
+	}
+	if result.Session != nil && (call.Session == nil || result.Session.Reference != call.Session.Reference) {
+		return ActionOutput{}, errors.New("action returned a session outside its execution binding")
+	}
+	return a.packageOutput(ctx, call.ActionName, result, run.commandID)
+}
+
+// withExecutionProviders sets the checkpoint, question and log providers. Server
+// work uses the clients the serving agent placed in ctx; otherwise, and for
+// missing clients, the providers are nil.
+func withExecutionProviders(ctx, executionContext context.Context, call ActionCall, commandID, actionName string, fromServer bool) context.Context {
+	var checkpoints action.CheckpointProvider
+	var questions action.QuestionProvider
+	var logs action.LogProvider
+	if fromServer {
+		checkpoints, questions, logs = serverProviders(ctx, executionContext, call, commandID, actionName)
+	}
+	executionContext = action.WithCheckpoints(executionContext, checkpoints)
+	executionContext = action.WithQuestions(executionContext, questions)
+	return action.WithLogs(executionContext, logs)
+}
+
+// serverProviders builds providers from the clients the serving agent placed in ctx.
+func serverProviders(ctx, executionContext context.Context, call ActionCall, commandID, actionName string) (checkpoints action.CheckpointProvider, questions action.QuestionProvider, logs action.LogProvider) {
+	if client, ok := ctx.Value(checkpointClientKey{}).(*checkpointClient); ok && client != nil {
+		checkpoints = &executionCheckpoints{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID}
+	}
+	if client, ok := ctx.Value(questionClientKey{}).(*questionClient); ok && client != nil {
+		questions = &executionQuestions{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID,
+			deadline: consumers.CommandDeadline(executionContext)}
+	}
+	if client, ok := ctx.Value(logClientKey{}).(*logClient); ok && client != nil {
+		logs = &executionLogs{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID, actionName: actionName}
+	}
+	return checkpoints, questions, logs
 }
 
 func (a *Agent) packageOutput(ctx context.Context, name string, result action.Result, commandID string) (ActionOutput, error) {
