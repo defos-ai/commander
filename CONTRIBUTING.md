@@ -43,6 +43,15 @@ so root-level `go test ./...` will not work. Follow the [testing guide](framewor
 for provider, API/MCP, and integration checks. Shared changes also need checks of
 the components that use them. Documentation-only changes need link checks.
 
+CI also rejects new or growing functions over the complexity limits. Check locally with:
+
+```sh
+(cd .github/tests && GOWORK=off go test -count=1 -run '^TestCIComplexity' .)
+```
+
+If you reduce a listed function, add `UPDATE_COMPLEXITY_BASELINE=1` to that command
+to tighten [the baseline](.github/complexity-baseline.tsv).
+
 ## Open a pull request
 
 - Keep changes focused and follow the surrounding code style; format Go with `gofmt`.

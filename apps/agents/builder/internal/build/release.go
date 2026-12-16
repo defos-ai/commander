@@ -210,26 +210,9 @@ func validateReleaseManifest(ctx context.Context, goTool, source, scratch string
 		return errors.New("prepare release validation assets failed")
 	}
 	defer root.Close()
-	expected := make(map[string]manifest.NativeAsset, 6)
-	for _, goos := range []string{"linux", "darwin", "windows"} {
-		for _, arch := range []string{"amd64", "arm64"} {
-			platform := goos + "/" + arch
-			name := binary + "_" + goos + "_" + arch
-			if goos == "windows" {
-				name += ".exe"
-			}
-			data := []byte("release readiness fixture for " + platform + "\n")
-			file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-			if err != nil {
-				return errors.New("prepare release validation assets failed")
-			}
-			_, writeErr := file.Write(data)
-			closeErr := file.Close()
-			if writeErr != nil || closeErr != nil {
-				return errors.New("write release validation assets failed")
-			}
-			expected[platform] = manifest.NativeAsset{Asset: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
-		}
+	expected, err := writeReleaseFixtures(root, binary)
+	if err != nil {
+		return err
 	}
 	digest := "sha256:" + strings.Repeat("0", 64)
 	if err := RunCommand(ctx, "Release manifest", goTool, source, env, nil,
@@ -248,23 +231,52 @@ func validateReleaseManifest(ctx context.Context, goTool, source, scratch string
 	if err != nil {
 		return errors.New("release helper generated an invalid agent.yaml; preserve the agent package manifest contract")
 	}
-	if result.Type != agentType || result.Docker == nil || result.Docker.Image != image+"@"+digest || len(result.Native) != len(expected) {
+	return checkReleaseManifest(result, agentType, image+"@"+digest, expected, definitions)
+}
+
+// writeReleaseFixtures writes one placeholder binary per native release
+// platform and returns the asset each platform must reference.
+func writeReleaseFixtures(root *os.Root, binary string) (map[string]manifest.NativeAsset, error) {
+	expected := make(map[string]manifest.NativeAsset, 6)
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			platform := goos + "/" + arch
+			name := binary + "_" + goos + "_" + arch
+			if goos == "windows" {
+				name += ".exe"
+			}
+			data := []byte("release readiness fixture for " + platform + "\n")
+			if err := writeReleaseFixture(root, name, data); err != nil {
+				return nil, err
+			}
+			expected[platform] = manifest.NativeAsset{Asset: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+		}
+	}
+	return expected, nil
+}
+
+func writeReleaseFixture(root *os.Root, name string, data []byte) error {
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return errors.New("prepare release validation assets failed")
+	}
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		return errors.New("write release validation assets failed")
+	}
+	return nil
+}
+
+func checkReleaseManifest(result manifest.Manifest, agentType, image string, expected map[string]manifest.NativeAsset, definitions []actions.Definition) error {
+	if result.Type != agentType || result.Docker == nil || result.Docker.Image != image || len(result.Native) != len(expected) {
 		return errors.New("agent.yaml must match AgentType, the Docker digest and all six native release platforms")
 	}
 	if len(result.Responsibilities) == 0 || len(result.Actions) == 0 {
 		return errors.New("agent.yaml must describe the agent's responsibilities and actions before release")
 	}
-	if len(result.Actions) != len(definitions) {
+	if !matchActionSummaries(result, definitions) {
 		return errors.New("agent.yaml action summaries must match the requested action contracts")
-	}
-	summaries := make(map[string]string, len(result.Actions))
-	for _, action := range result.Actions {
-		summaries[action.Name] = action.Description
-	}
-	for _, definition := range definitions {
-		if description, exists := summaries[definition.Name]; !exists || description != definition.Description {
-			return errors.New("agent.yaml action summaries must match the requested action contracts")
-		}
 	}
 	for platform, asset := range expected {
 		if result.Native[platform] != asset {
@@ -272,4 +284,20 @@ func validateReleaseManifest(ctx context.Context, goTool, source, scratch string
 		}
 	}
 	return nil
+}
+
+func matchActionSummaries(result manifest.Manifest, definitions []actions.Definition) bool {
+	if len(result.Actions) != len(definitions) {
+		return false
+	}
+	summaries := make(map[string]string, len(result.Actions))
+	for _, action := range result.Actions {
+		summaries[action.Name] = action.Description
+	}
+	for _, definition := range definitions {
+		if description, exists := summaries[definition.Name]; !exists || description != definition.Description {
+			return false
+		}
+	}
+	return true
 }

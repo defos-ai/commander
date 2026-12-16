@@ -57,44 +57,72 @@ func (o *Operation) finishBatches() {
 
 func (o Operation) validateBatches() error {
 	members := o.batchMembers()
+	events, err := o.collectBatchEvents(members)
+	if err != nil {
+		return err
+	}
+	for batchID, tasks := range members {
+		if err := o.validateBatch(batchID, tasks, events); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// batchEvents holds each batch's start event and whether it has finished.
+type batchEvents struct {
+	started  map[string]Event
+	finished map[string]bool
+}
+
+func (o Operation) collectBatchEvents(members map[string][]Task) (batchEvents, error) {
 	parents := make(map[string]bool, len(o.Tasks))
 	for _, task := range o.Tasks {
 		parents[task.ID] = true
 	}
-	started, finished := make(map[string]Event), make(map[string]bool)
+	events := batchEvents{started: make(map[string]Event), finished: make(map[string]bool)}
 	for _, event := range o.Events {
 		if event.Type != TaskBatchStarted && event.Type != TaskBatchFinished {
 			continue
 		}
 		if !id.Valid(event.BatchID) || event.OperationID != o.ID || event.CreatedAt.IsZero() || !parents[event.TaskID] {
-			return fmt.Errorf("invalid batch event %d", event.Sequence)
+			return batchEvents{}, fmt.Errorf("invalid batch event %d", event.Sequence)
 		}
-		previous, exists := started[event.BatchID]
-		if event.Type == TaskBatchStarted {
-			if exists || len(members[event.BatchID]) == 0 {
-				return fmt.Errorf("duplicate or empty batch %s", event.BatchID)
-			}
-			started[event.BatchID] = event
-		} else {
-			if !exists || finished[event.BatchID] || event.TaskID != previous.TaskID || event.Sequence <= previous.Sequence || !batchSettled(members[event.BatchID]) {
-				return fmt.Errorf("invalid batch completion %s", event.BatchID)
-			}
-			finished[event.BatchID] = true
+		if err := events.record(event, members[event.BatchID]); err != nil {
+			return batchEvents{}, err
 		}
 	}
-	for batchID, tasks := range members {
-		start, exists := started[batchID]
-		if !exists {
-			return fmt.Errorf("batch %s has no start event", batchID)
+	return events, nil
+}
+
+func (events batchEvents) record(event Event, members []Task) error {
+	previous, exists := events.started[event.BatchID]
+	if event.Type == TaskBatchStarted {
+		if exists || len(members) == 0 {
+			return fmt.Errorf("duplicate or empty batch %s", event.BatchID)
 		}
-		for _, task := range tasks {
-			if task.ID == start.TaskID || task.ParentTaskID != start.TaskID || task.OperationID != o.ID {
-				return fmt.Errorf("batch %s contains unrelated task %s", batchID, task.ID)
-			}
+		events.started[event.BatchID] = event
+		return nil
+	}
+	if !exists || events.finished[event.BatchID] || event.TaskID != previous.TaskID || event.Sequence <= previous.Sequence || !batchSettled(members) {
+		return fmt.Errorf("invalid batch completion %s", event.BatchID)
+	}
+	events.finished[event.BatchID] = true
+	return nil
+}
+
+func (o Operation) validateBatch(batchID string, tasks []Task, events batchEvents) error {
+	start, exists := events.started[batchID]
+	if !exists {
+		return fmt.Errorf("batch %s has no start event", batchID)
+	}
+	for _, task := range tasks {
+		if task.ID == start.TaskID || task.ParentTaskID != start.TaskID || task.OperationID != o.ID {
+			return fmt.Errorf("batch %s contains unrelated task %s", batchID, task.ID)
 		}
-		if batchSettled(tasks) && !finished[batchID] {
-			return fmt.Errorf("settled batch %s has no finish event", batchID)
-		}
+	}
+	if batchSettled(tasks) && !events.finished[batchID] {
+		return fmt.Errorf("settled batch %s has no finish event", batchID)
 	}
 	return nil
 }
