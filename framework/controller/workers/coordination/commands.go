@@ -94,72 +94,131 @@ func (c *Worker) dispatchCommand(ctx, waiting context.Context, message messages.
 	agentID, kind := message.AgentID, message.Type
 	if kind == agentcommands.RunAction {
 		// Completed work remains usable after its agent has disappeared.
-		stored, err := c.executionStore.Get(ctx, agentID, message.ID)
-		if err == nil {
-			return commandDispatch{stored: &stored}, nil
+		stored, err := c.storedExecution(ctx, agentID, message.ID)
+		if err != nil {
+			return commandDispatch{}, err
 		}
-		if !errors.Is(err, executions.ErrUnknownExecution) {
-			return commandDispatch{}, fmt.Errorf("read execution claim: %w", err)
+		if stored != nil {
+			return commandDispatch{stored: stored}, nil
 		}
 	}
-	record, err := c.inventory.Get(ctx, agentID)
-	if err != nil {
-		return commandDispatch{}, fmt.Errorf("read agent inventory: %w", c.inventoryError(err))
-	}
-	record = c.state.Snapshot(record, time.Now().UTC())
-	if record.Status == agentmodel.AgentStopRequested && kind != agentcommands.ControlSession {
-		return commandDispatch{}, agentmodel.ErrAgentNotRunning
-	}
-	available := record.Status == agentmodel.AgentReady || record.Status == agentmodel.AgentWorking
-	if kind == agentcommands.DiscoverActions || kind == agentcommands.ControlSession {
-		available = available || record.Status == agentmodel.AgentUnavailable
-	}
-	if kind == agentcommands.ControlSession && record.Status == agentmodel.AgentStopRequested {
-		available = true
-	}
-	if record.Stale || !available {
-		return commandDispatch{}, agentmodel.ErrAgentNotRunning
+	if err := c.checkAgentAccepts(ctx, agentID, kind); err != nil {
+		return commandDispatch{}, err
 	}
 	if _, exists := c.state.Pending[message.ID]; exists {
 		return commandDispatch{}, errors.New("command is already awaiting a result")
 	}
 	if kind == agentcommands.RunAction {
-		var call actionmodel.ActionCall
-		if err := domain.Decode(message.Payload, &call); err != nil {
-			return commandDispatch{}, err
-		}
-		if dispatcher != nil {
-			message, err = dispatcher.PrepareAction(ctx, message)
-			if err != nil {
-				return commandDispatch{}, err
-			}
-			call = actionmodel.ActionCall{}
-			if err := domain.Decode(message.Payload, &call); err != nil {
-				return commandDispatch{}, commandOutcomeError(kind, err)
-			}
-		} else if call.Session != nil {
-			return commandDispatch{}, errors.New("session commands require coordinated preparation")
-		}
-		stored, claimed, err := c.executionStore.Claim(ctx, message)
-		if errors.Is(err, executions.ErrExecutionConflict) {
-			stored, err = c.executionStore.Get(ctx, agentID, message.ID)
-			claimed = false
-		}
+		claimed, stored, err := c.claimRunAction(ctx, agentID, message, dispatcher)
 		if err != nil {
-			err = fmt.Errorf("claim execution: %w", err)
-			if call.Session != nil {
-				err = commandOutcomeError(kind, err)
-			}
 			return commandDispatch{}, err
 		}
-		if !claimed {
-			return commandDispatch{stored: &stored}, nil
+		if stored != nil {
+			return commandDispatch{stored: stored}, nil
 		}
-		message = stored.Command
+		message = claimed
 	}
+	return c.publishPending(ctx, waiting, agentID, kind, message, expected, dispatcher)
+}
+
+// storedExecution returns the saved claim for a run command, or nil when none exists.
+func (c *Worker) storedExecution(ctx context.Context, agentID, commandID string) (*executions.Execution, error) {
+	stored, err := c.executionStore.Get(ctx, agentID, commandID)
+	if err == nil {
+		return &stored, nil
+	}
+	if errors.Is(err, executions.ErrUnknownExecution) {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("read execution claim: %w", err)
+}
+
+// checkAgentAccepts reads the agent's live inventory and rejects commands it cannot take.
+func (c *Worker) checkAgentAccepts(ctx context.Context, agentID string, kind messages.MessageType) error {
+	record, err := c.inventory.Get(ctx, agentID)
+	if err != nil {
+		return fmt.Errorf("read agent inventory: %w", c.inventoryError(err))
+	}
+	record = c.state.Snapshot(record, time.Now().UTC())
+	if record.Stale || !acceptsCommand(record.Status, kind) {
+		return agentmodel.ErrAgentNotRunning
+	}
+	return nil
+}
+
+// acceptsCommand reports whether an agent in status may receive kind. Unavailable
+// agents still take discovery and session controls; stopping agents only controls.
+func acceptsCommand(status agentmodel.AgentStatus, kind messages.MessageType) bool {
+	switch status {
+	case agentmodel.AgentReady, agentmodel.AgentWorking:
+		return true
+	case agentmodel.AgentStopRequested:
+		return kind == agentcommands.ControlSession
+	case agentmodel.AgentUnavailable:
+		return kind == agentcommands.DiscoverActions || kind == agentcommands.ControlSession
+	default:
+		return false
+	}
+}
+
+// claimRunAction prepares a run command and durably claims it. It returns the
+// existing execution instead when the command was already claimed.
+func (c *Worker) claimRunAction(ctx context.Context, agentID string, message messages.Message, dispatcher SessionDispatcher) (messages.Message, *executions.Execution, error) {
+	kind := message.Type
+	message, call, err := prepareRunAction(ctx, message, dispatcher)
+	if err != nil {
+		return messages.Message{}, nil, err
+	}
+	stored, claimed, err := c.executionStore.Claim(ctx, message)
+	if errors.Is(err, executions.ErrExecutionConflict) {
+		stored, err = c.executionStore.Get(ctx, agentID, message.ID)
+		claimed = false
+	}
+	if err != nil {
+		err = fmt.Errorf("claim execution: %w", err)
+		if call.Session != nil {
+			err = commandOutcomeError(kind, err)
+		}
+		return messages.Message{}, nil, err
+	}
+	if !claimed {
+		return messages.Message{}, &stored, nil
+	}
+	return stored.Command, nil, nil
+}
+
+// prepareRunAction lets the session dispatcher fix the command envelope and
+// returns the call it carries. Without a dispatcher, session calls are refused.
+func prepareRunAction(ctx context.Context, message messages.Message, dispatcher SessionDispatcher) (messages.Message, actionmodel.ActionCall, error) {
+	kind := message.Type
+	var call actionmodel.ActionCall
+	if err := domain.Decode(message.Payload, &call); err != nil {
+		return message, call, err
+	}
+	if dispatcher == nil {
+		if call.Session != nil {
+			return message, call, errors.New("session commands require coordinated preparation")
+		}
+		return message, call, nil
+	}
+	message, err := dispatcher.PrepareAction(ctx, message)
+	if err != nil {
+		return message, call, err
+	}
+	call = actionmodel.ActionCall{}
+	if err := domain.Decode(message.Payload, &call); err != nil {
+		return message, call, commandOutcomeError(kind, err)
+	}
+	return message, call, nil
+}
+
+// publishPending registers the reply wait before publishing, and removes it
+// again when publication fails.
+func (c *Worker) publishPending(ctx, waiting context.Context, agentID string, kind messages.MessageType, message messages.Message, expected messages.MessageType, dispatcher SessionDispatcher) (commandDispatch, error) {
 	pending := &state.PendingCommand{Context: waiting, AgentID: agentID, OperationID: message.OperationID, TaskID: message.TaskID, Expected: expected, Reply: make(chan state.CommandReply, 1)}
 	c.state.Pending[message.ID] = pending
 	publish := (agentcommands.Client{Bus: c.bus}).Publish
+	var err error
 	if kind == agentcommands.RunAction && dispatcher != nil {
 		err = dispatcher.Publish(ctx, message, publish)
 	} else {
