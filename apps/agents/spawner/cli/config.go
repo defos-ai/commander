@@ -35,18 +35,50 @@ type config struct {
 	secrets             *agent.SecretConfig
 }
 
+// flagValues holds string flags whose effective value depends on whether the
+// flag was provided, so explicit empty values can override the environment.
+type flagValues struct {
+	actionNames   string
+	agentIDSuffix string
+	busURL        string
+	storageURL    string
+	provided      map[string]bool
+}
+
 func parseConfig(args []string, stderr io.Writer, options Options) (config, error) {
 	knownActions := spawner.ActionNames()
 	availableActions := strings.Join(knownActions, ",")
+	result, values, err := parseFlags(args, stderr, availableActions)
+	if err != nil {
+		return config{}, err
+	}
+	result.busURL = host.Value(values.busURL, values.provided["bus-url"], "BUS_URL", filepath.Join("state", "bus"))
+	result.storageURL = host.Value(values.storageURL, values.provided["storage-url"], "STORAGE_URL", filepath.Join("state", "storage"))
+	if err := configureRuntime(&result, values.provided, options); err != nil {
+		return config{}, err
+	}
+	if err := configureHost(&result, values.provided); err != nil {
+		return config{}, err
+	}
+	if err := configureAgent(&result, values, knownActions, availableActions); err != nil {
+		return config{}, err
+	}
+	if err := configureConnections(&result); err != nil {
+		return config{}, err
+	}
+	result.secrets = &agent.SecretConfig{}
+	return result, nil
+}
+
+func parseFlags(args []string, stderr io.Writer, availableActions string) (config, flagValues, error) {
 	var result config
-	var actionNames, agentIDSuffix string
-	var busURL, storageURL string
+	var values flagValues
 	flags := flag.NewFlagSet(serviceName, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.StringVar(&agentIDSuffix, "agent-id-suffix", "", "8 lowercase hex characters; overrides COMMANDER_AGENT_ID_SUFFIX; empty generates a fresh ID")
-	flags.StringVar(&actionNames, "actions", "", "Comma-separated action names; omitted uses the agent type's catalog, explicit empty exposes no actions; available: "+availableActions)
-	flags.StringVar(&busURL, "bus-url", "", "Message broker URL or filesystem path; overrides BUS_URL; defaults to ./state/bus")
-	flags.StringVar(&storageURL, "storage-url", "", "Artifact storage URL or filesystem path; overrides STORAGE_URL; defaults to ./state/storage")
+	flags.StringVar(&values.agentIDSuffix, "agent-id-suffix", "", "8 lowercase hex characters; overrides COMMANDER_AGENT_ID_SUFFIX; empty generates a fresh ID")
+	flags.StringVar(&values.actionNames, "actions", "", "Comma-separated action names; omitted uses the agent type's catalog, explicit empty exposes no actions; available: "+availableActions)
+	flags.StringVar(&values.busURL, "bus-url", "", "Message broker URL or filesystem path; overrides BUS_URL; defaults to ./state/bus")
+	flags.StringVar(&values.storageURL, "storage-url", "", "Artifact storage URL or filesystem path; overrides STORAGE_URL; defaults to ./state/storage")
 	flags.DurationVar(&result.registrationTimeout, "registration-timeout", 30*time.Second, "Maximum wait for each spawned agent to register; Docker and Kubernetes default to 45s to allow the next heartbeat")
 	flags.StringVar(&result.logLevel, "log-level", "info", "Log level: debug, info, warn, error; overrides LOG_LEVEL")
 	flags.StringVar(&result.logFormat, "log-format", "json", "Log format: json or text; overrides LOG_FORMAT; logs are written to stderr")
@@ -60,102 +92,125 @@ func parseConfig(args []string, stderr io.Writer, options Options) (config, erro
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
-		return config{}, err
+		return config{}, flagValues{}, err
 	}
 	if flags.NArg() != 0 {
-		return config{}, errors.New("unexpected positional argument; use --help for available flags")
+		return config{}, flagValues{}, errors.New("unexpected positional argument; use --help for available flags")
 	}
-	provided := make(map[string]bool)
-	flags.Visit(func(f *flag.Flag) { provided[f.Name] = true })
-	result.busURL = host.Value(busURL, provided["bus-url"], "BUS_URL", filepath.Join("state", "bus"))
-	result.storageURL = host.Value(storageURL, provided["storage-url"], "STORAGE_URL", filepath.Join("state", "storage"))
+	values.provided = make(map[string]bool)
+	flags.Visit(func(f *flag.Flag) { values.provided[f.Name] = true })
+	return result, values, nil
+}
+
+func configureRuntime(result *config, provided map[string]bool, options Options) error {
 	result.runtime = host.Value("", false, "SPAWNER_RUNTIME", "native")
 	if options.Runtime != "" {
 		result.runtime = options.Runtime
 	}
-	if result.runtime != "native" && result.runtime != "docker" && result.runtime != "kubernetes" {
-		return config{}, errors.New("SPAWNER_RUNTIME must be native, docker or kubernetes")
-	}
-	if result.runtime == "docker" {
-		result.dockerNetwork = os.Getenv("SPAWNER_DOCKER_NETWORK")
-		if strings.TrimSpace(result.dockerNetwork) == "" {
-			return config{}, errors.New("SPAWNER_DOCKER_NETWORK is required for the docker runtime")
+	switch result.runtime {
+	case "docker":
+		if err := configureDockerNetwork(result); err != nil {
+			return err
 		}
-		if err := docker.ValidateNetwork(result.dockerNetwork); err != nil {
-			return config{}, fmt.Errorf("SPAWNER_DOCKER_NETWORK: %w", err)
-		}
-	}
-	if result.runtime == "kubernetes" {
+	case "kubernetes":
 		pod, err := kubernetesConfiguration()
 		if err != nil {
-			return config{}, err
+			return err
 		}
 		result.kubernetesPod = pod
+	case "native":
+		return configureStateDir(result, options)
+	default:
+		return errors.New("SPAWNER_RUNTIME must be native, docker or kubernetes")
 	}
-	if (result.runtime == "docker" || result.runtime == "kubernetes") && !provided["registration-timeout"] {
+	// Container runtimes wait for the next heartbeat unless a timeout was set.
+	if !provided["registration-timeout"] {
 		result.registrationTimeout = 45 * time.Second
 	}
-	if result.runtime == "native" {
-		result.stateDir = host.Value("", false, "SPAWNER_STATE_DIR", filepath.Join("state", "spawner"))
-		if options.StateDir != "" {
-			result.stateDir = options.StateDir
-		}
-		if strings.TrimSpace(result.stateDir) == "" {
-			return config{}, errors.New("SPAWNER_STATE_DIR must not be blank")
-		}
+	return nil
+}
+
+func configureDockerNetwork(result *config) error {
+	result.dockerNetwork = os.Getenv("SPAWNER_DOCKER_NETWORK")
+	if strings.TrimSpace(result.dockerNetwork) == "" {
+		return errors.New("SPAWNER_DOCKER_NETWORK is required for the docker runtime")
 	}
+	if err := docker.ValidateNetwork(result.dockerNetwork); err != nil {
+		return fmt.Errorf("SPAWNER_DOCKER_NETWORK: %w", err)
+	}
+	return nil
+}
+
+func configureStateDir(result *config, options Options) error {
+	result.stateDir = host.Value("", false, "SPAWNER_STATE_DIR", filepath.Join("state", "spawner"))
+	if options.StateDir != "" {
+		result.stateDir = options.StateDir
+	}
+	if strings.TrimSpace(result.stateDir) == "" {
+		return errors.New("SPAWNER_STATE_DIR must not be blank")
+	}
+	return nil
+}
+
+func configureHost(result *config, provided map[string]bool) error {
 	result.logLevel = host.Value(result.logLevel, provided["log-level"], "LOG_LEVEL", "info")
 	result.logFormat = host.Value(result.logFormat, provided["log-format"], "LOG_FORMAT", "json")
 	if _, err := host.NewLogger(io.Discard, result.logLevel, result.logFormat); err != nil {
-		return config{}, err
+		return err
 	}
 	if result.heartbeatInterval < 0 {
-		return config{}, errors.New("heartbeat-interval must not be negative")
+		return errors.New("heartbeat-interval must not be negative")
 	}
 	if result.registrationTimeout <= 0 {
-		return config{}, errors.New("registration-timeout must be positive")
+		return errors.New("registration-timeout must be positive")
 	}
+	return nil
+}
+
+func configureAgent(result *config, values flagValues, knownActions []string, availableActions string) error {
 	var err error
-	if suffix := host.Value(agentIDSuffix, provided["agent-id-suffix"], "COMMANDER_AGENT_ID_SUFFIX", ""); suffix != "" {
+	if suffix := host.Value(values.agentIDSuffix, values.provided["agent-id-suffix"], "COMMANDER_AGENT_ID_SUFFIX", ""); suffix != "" {
 		result.agentID, err = id.AgentIDFromSuffix(string(spawner.AgentType), suffix)
 		if err != nil {
-			return config{}, fmt.Errorf("agent-id-suffix / COMMANDER_AGENT_ID_SUFFIX: %w", err)
+			return fmt.Errorf("agent-id-suffix / COMMANDER_AGENT_ID_SUFFIX: %w", err)
 		}
 	}
-	if provided["actions"] {
-		result.actionNames, err = parseList(actionNames)
+	if values.provided["actions"] {
+		result.actionNames, err = parseList(values.actionNames)
 		if err != nil {
-			return config{}, fmt.Errorf("actions: %w", err)
+			return fmt.Errorf("actions: %w", err)
 		}
 	}
 	for _, name := range result.actionNames {
 		if !slices.Contains(knownActions, name) {
-			return config{}, fmt.Errorf("unknown action %q; available: %s", name, availableActions)
+			return fmt.Errorf("unknown action %q; available: %s", name, availableActions)
 		}
 	}
+	return nil
+}
+
+func configureConnections(result *config) error {
+	var err error
 	result.busURL, err = normalizeConnection(result.busURL, "bus-url", "amqp", "amqps")
 	if err != nil {
-		return config{}, err
+		return err
 	}
 	result.storageURL, err = normalizeConnection(result.storageURL, "storage-url", "s3")
 	if err != nil {
-		return config{}, err
+		return err
 	}
-	if result.runtime == "docker" {
+	switch result.runtime {
+	case "docker":
 		if scheme := connectionScheme(result.busURL); scheme != "amqp" && scheme != "amqps" {
-			return config{}, errors.New("docker runtime requires an amqp or amqps bus-url reachable from spawned containers")
+			return errors.New("docker runtime requires an amqp or amqps bus-url reachable from spawned containers")
 		}
 		if connectionScheme(result.storageURL) != "s3" {
-			return config{}, errors.New("docker runtime requires an s3 storage-url reachable from spawned containers")
+			return errors.New("docker runtime requires an s3 storage-url reachable from spawned containers")
 		}
+	case "kubernetes":
+		return validateKubernetesProviders(result.busURL, result.storageURL)
 	}
-	if result.runtime == "kubernetes" {
-		if err := validateKubernetesProviders(result.busURL, result.storageURL); err != nil {
-			return config{}, err
-		}
-	}
-	result.secrets = &agent.SecretConfig{}
-	return result, nil
+	return nil
 }
 
 func parseList(value string) ([]string, error) {

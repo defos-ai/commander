@@ -78,19 +78,11 @@ func parseConfig(args []string, output io.Writer, options Options) (config, erro
 	result.databaseURL = host.Value(result.databaseURL, provided["database-url"], "DATABASE_URL", filepath.Join("state", "database"))
 	result.logLevel = host.Value(result.logLevel, provided["log-level"], "LOG_LEVEL", "info")
 	result.logFormat = host.Value(result.logFormat, provided["log-format"], "LOG_FORMAT", "json")
-	result.listenAddress = host.Value(result.listenAddress, provided["listen-address"], "API_LISTEN_ADDRESS", "")
-	if result.listenAddress == "" && !provided["listen-address"] {
-		result.listenAddress = "127.0.0.1:4274"
-		if port, present := os.LookupEnv("PORT"); present {
-			if !validPort(port, false) {
-				return config{}, errors.New("PORT must be an integer between 1 and 65535")
-			}
-			result.listenAddress = net.JoinHostPort("0.0.0.0", port)
-		}
-	}
-	if err := validateListenAddress(result.listenAddress); err != nil {
+	listenAddress, err := resolveListenAddress(result.listenAddress, provided["listen-address"])
+	if err != nil {
 		return config{}, err
 	}
+	result.listenAddress = listenAddress
 	credentials, err := resolveCredentials(options.Credentials)
 	if err != nil {
 		return config{}, err
@@ -105,24 +97,54 @@ func parseConfig(args []string, output io.Writer, options Options) (config, erro
 	if err := result.security.Validate(); err != nil {
 		return config{}, err
 	}
-	result.secretCipher = options.SecretCipher
-	if result.secretCipher == nil {
-		if key := os.Getenv("SECRETS_ENCRYPTION_KEY"); key != "" {
-			result.secretCipher, err = crypto.NewSecretCipher(key)
-			if err != nil {
-				return config{}, fmt.Errorf("SECRETS_ENCRYPTION_KEY: %w", err)
-			}
-		}
-	}
-	if result.secretCipher != nil {
-		if err := result.secretCipher.Validate(); err != nil {
-			return config{}, fmt.Errorf("secret cipher: %w", err)
-		}
+	result.secretCipher, err = resolveSecretCipher(options.SecretCipher)
+	if err != nil {
+		return config{}, err
 	}
 	if _, err := host.NewLogger(output, result.logLevel, result.logFormat); err != nil {
 		return config{}, err
 	}
 	return result, nil
+}
+
+// resolveListenAddress applies API_LISTEN_ADDRESS, then PORT, then the local
+// default; an explicitly empty flag skips both fallbacks and fails validation.
+func resolveListenAddress(flagValue string, provided bool) (string, error) {
+	address := host.Value(flagValue, provided, "API_LISTEN_ADDRESS", "")
+	if address == "" && !provided {
+		address = "127.0.0.1:4274"
+		if port, present := os.LookupEnv("PORT"); present {
+			if !validPort(port, false) {
+				return "", errors.New("PORT must be an integer between 1 and 65535")
+			}
+			address = net.JoinHostPort("0.0.0.0", port)
+		}
+	}
+	if err := validateListenAddress(address); err != nil {
+		return "", err
+	}
+	return address, nil
+}
+
+// resolveSecretCipher prefers an injected cipher over SECRETS_ENCRYPTION_KEY;
+// nil leaves secret management disabled.
+func resolveSecretCipher(injected *crypto.SecretCipher) (*crypto.SecretCipher, error) {
+	cipher := injected
+	if cipher == nil {
+		if key := os.Getenv("SECRETS_ENCRYPTION_KEY"); key != "" {
+			var err error
+			cipher, err = crypto.NewSecretCipher(key)
+			if err != nil {
+				return nil, fmt.Errorf("SECRETS_ENCRYPTION_KEY: %w", err)
+			}
+		}
+	}
+	if cipher != nil {
+		if err := cipher.Validate(); err != nil {
+			return nil, fmt.Errorf("secret cipher: %w", err)
+		}
+	}
+	return cipher, nil
 }
 
 func splitList(value string) []string {

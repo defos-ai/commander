@@ -81,9 +81,9 @@ func (p *Profile) loadKeys() (map[string]string, error) {
 	if cipher == nil {
 		return nil, errors.New("saved provider keys exist without their local encryption key; refusing to replace it")
 	}
-	var record secrets.Secret
-	if decodeJSON(data, &record) != nil || record.Validate() != nil || record.Metadata.Key.Name != cacheKeyName || record.Metadata.Version != 1 || !record.Metadata.ExpiresAt.IsZero() {
-		return nil, errors.New("saved provider key record is invalid")
+	record, err := decodeKeyRecord(data)
+	if err != nil {
+		return nil, err
 	}
 	plaintext, err := cipher.Decrypt(record)
 	if err != nil {
@@ -94,15 +94,31 @@ func (p *Profile) loadKeys() (map[string]string, error) {
 	if decodeJSON(plaintext, &cache) != nil || cache.Version != 1 || cache.Values == nil {
 		return nil, errors.New("saved provider key cache is invalid or incompatible")
 	}
-	for name, value := range cache.Values {
-		if len(name) != sha256.Size*2 || value == "" {
-			return nil, errors.New("saved provider key entry is invalid")
-		}
-		if _, err := hex.DecodeString(name); err != nil {
-			return nil, errors.New("saved provider key entry is invalid")
-		}
+	if err := validateKeyEntries(cache.Values); err != nil {
+		return nil, err
 	}
 	return cache.Values, nil
+}
+
+func decodeKeyRecord(data []byte) (secrets.Secret, error) {
+	var record secrets.Secret
+	if decodeJSON(data, &record) != nil || record.Validate() != nil || record.Metadata.Key.Name != cacheKeyName || record.Metadata.Version != 1 || !record.Metadata.ExpiresAt.IsZero() {
+		return secrets.Secret{}, errors.New("saved provider key record is invalid")
+	}
+	return record, nil
+}
+
+// validateKeyEntries requires hex SHA-256 identities and nonempty values.
+func validateKeyEntries(values map[string]string) error {
+	for name, value := range values {
+		if len(name) != sha256.Size*2 || value == "" {
+			return errors.New("saved provider key entry is invalid")
+		}
+		if _, err := hex.DecodeString(name); err != nil {
+			return errors.New("saved provider key entry is invalid")
+		}
+	}
+	return nil
 }
 
 func (p *Profile) keyCipher(create bool) (*crypto.SecretCipher, error) {

@@ -119,173 +119,236 @@ func (e *Engine) emit(event Event) {
 	}
 }
 
+// runState is owned by the run goroutine; only the turn goroutine's result
+// crosses back, through completed.
+type runState struct {
+	history    []llm.Message
+	pending    []job
+	automatic  []job
+	cancelTurn context.CancelFunc
+	completed  chan turnResult
+	watched    map[string]bool
+	operations map[string]bridge.Operation
+	seen       map[reviewKey]bool
+	paused     bool
+}
+
 func (e *Engine) run() {
-	history := e.history
-	e.history = nil
-	var pending []job
-	var automatic []job
-	var cancelTurn context.CancelFunc
-	completed := make(chan turnResult, 1)
-	defer func() {
-		e.cancel()
-		if cancelTurn != nil {
-			cancelTurn()
-		}
-		e.wg.Wait()
-		select {
-		case result := <-completed:
-			history = result.history
-		default:
-		}
-		e.history = copyHistory(history)
-		close(e.events)
-		close(e.done)
-	}()
-	watched := map[string]bool{}
-	operations := map[string]bridge.Operation{}
-	seen := map[reviewKey]bool{}
-	paused := false
-	watch := func(id string) {
-		if id == "" || watched[id] {
-			return
-		}
-		watched[id] = true
-		e.wg.Add(1)
-		go func() { defer e.wg.Done(); e.watch(id) }()
+	s := &runState{
+		history:    e.history,
+		completed:  make(chan turnResult, 1),
+		watched:    map[string]bool{},
+		operations: map[string]bridge.Operation{},
+		seen:       map[reviewKey]bool{},
 	}
+	e.history = nil
+	defer e.finishRun(s)
 	for {
-		if cancelTurn == nil && (len(pending) > 0 || len(automatic) > 0) {
-			var next job
-			if len(pending) > 0 {
-				next, pending = pending[0], pending[1:]
-			} else {
-				next, automatic = automatic[0], automatic[1:]
-			}
-			for _, operation := range operations {
-				if len(fallbackQuestions(operation, time.Now())) != 0 {
-					next.answerQuestions = true
-					break
-				}
-			}
-			ctx, cancel := context.WithCancel(e.ctx)
-			cancelTurn = cancel
-			e.emit(Event{Kind: "busy", Text: "Thinking"})
-			e.wg.Add(1)
-			go func(previous []llm.Message, item job) {
-				defer e.wg.Done()
-				updated, err := e.turn(ctx, previous, item)
-				completed <- turnResult{updated, err}
-			}(append([]llm.Message(nil), history...), next)
+		if s.cancelTurn == nil && (len(s.pending) > 0 || len(s.automatic) > 0) {
+			e.startTurn(s)
 		}
 		select {
 		case <-e.ctx.Done():
 			return
-		case result := <-completed:
-			cancelTurn()
-			cancelTurn = nil
-			history = result.history
-			if result.err != nil && !errors.Is(result.err, context.Canceled) {
-				e.emit(Event{Kind: "error", Text: result.err.Error()})
-			}
-			e.emit(Event{Kind: "idle"})
+		case result := <-s.completed:
+			e.completeTurn(s, result)
 		case id := <-e.watchRequests:
-			watch(id)
+			e.startWatch(s, id)
 		case answer := <-e.answers:
-			paused = false
-			e.submitAnswer(answer, operations)
+			s.paused = false
+			e.submitAnswer(answer, s.operations)
 		case text := <-e.input:
-			text = strings.TrimSpace(text)
-			if text == "" {
-				continue
-			}
-			fields := strings.Fields(text)
-			switch {
-			case text == "/stop":
-				paused = true
-				notice := ""
-				if cancelTurn != nil {
-					cancelTurn()
-					notice = "Reply stopped."
-				}
-				pending, automatic = nil, nil
-				for id := range watched {
-					if operation, known := operations[id]; !known || !operation.Settled() {
-						notice = strings.TrimSpace(notice + " Model review paused; /watch <id> resumes it. Operation updates remain visible.")
-						break
-					}
-				}
-				if notice == "" {
-					notice = "No reply is running."
-				}
-				e.emit(Event{Kind: "notice", Text: notice})
-			case fields[0] == "/help":
-				if len(fields) == 1 {
-					e.emit(Event{Kind: "notice", Text: Help})
-				} else {
-					e.emit(Event{Kind: "error", Text: "Usage: /help"})
-				}
-			case text == "/clear":
-				if cancelTurn != nil {
-					e.emit(Event{Kind: "error", Text: "Use /stop before clearing the conversation."})
-					continue
-				}
-				history = nil
-				e.checkpoint(history)
-				e.emit(Event{Kind: "notice", Text: "Model conversation cleared. Saved operations are unchanged."})
-			case text == "/status":
-				e.emit(Event{Kind: "notice", Text: fmt.Sprintf("MCP connected · watching %d operations · %d queued messages", len(operations), len(pending))})
-			case text == "/operations":
-				e.control("list_operations", map[string]any{})
-			case strings.HasPrefix(text, "/watch "):
-				paused = false
-				id := strings.TrimSpace(strings.TrimPrefix(text, "/watch "))
-				for key := range seen {
-					if key.operationID == id {
-						delete(seen, key)
-					}
-				}
-				watch(id)
-				if operation, ok := operations[id]; ok {
-					automatic = append(automatic, decisions(operation, seen)...)
-				}
-				e.emit(Event{Kind: "notice", Text: "Watching operation " + id})
-			case strings.HasPrefix(text, "/run "):
-				e.runAction(strings.TrimPrefix(text, "/run "))
-			case strings.HasPrefix(text, "/cancel "):
-				e.control("cancel_operation", map[string]any{"operation_id": strings.TrimSpace(strings.TrimPrefix(text, "/cancel "))})
-			case strings.HasPrefix(text, "/answer "):
-				paused = false
-				e.answer(strings.TrimPrefix(text, "/answer "), operations)
-			case strings.HasPrefix(text, "/"):
-				e.emit(Event{Kind: "error", Text: "Unknown command. Type /help."})
-			default:
-				paused = false
-				if len(pending) >= 32 {
-					e.emit(Event{Kind: "error", Text: "Too many queued messages; wait for a reply."})
-					continue
-				}
-				pending = append(pending, job{text: text})
-				if cancelTurn != nil {
-					e.emit(Event{Kind: "notice", Text: "Message queued; you can keep typing."})
-				}
-			}
+			e.handleInput(s, text)
 		case operation := <-e.updates:
-			if previous, ok := operations[operation.ID]; ok && operation.UpdatedAt.Before(previous.UpdatedAt) {
-				continue
-			}
-			if _, known := operations[operation.ID]; !known {
-				// Opening a saved operation should not replay old operator answers.
-				for _, question := range operation.Questions {
-					if question.Status == bridge.QuestionAnswered {
-						seen[reviewKey{operationID: operation.ID, questionID: question.ID, status: string(question.Status)}] = true
-					}
-				}
-			}
-			operations[operation.ID] = operation
-			e.emit(Event{Kind: "operation", ID: operation.ID, Operation: &operation})
-			if !paused {
-				automatic = append(automatic, decisions(operation, seen)...)
-			}
+			e.observeUpdate(s, operation)
+		}
+	}
+}
+
+func (e *Engine) finishRun(s *runState) {
+	e.cancel()
+	if s.cancelTurn != nil {
+		s.cancelTurn()
+	}
+	e.wg.Wait()
+	select {
+	case result := <-s.completed:
+		s.history = result.history
+	default:
+	}
+	e.history = copyHistory(s.history)
+	close(e.events)
+	close(e.done)
+}
+
+func (e *Engine) startWatch(s *runState, id string) {
+	if id == "" || s.watched[id] {
+		return
+	}
+	s.watched[id] = true
+	e.wg.Add(1)
+	go func() { defer e.wg.Done(); e.watch(id) }()
+}
+
+func (e *Engine) startTurn(s *runState) {
+	var next job
+	if len(s.pending) > 0 {
+		next, s.pending = s.pending[0], s.pending[1:]
+	} else {
+		next, s.automatic = s.automatic[0], s.automatic[1:]
+	}
+	if anyFallbackQuestions(s.operations) {
+		next.answerQuestions = true
+	}
+	ctx, cancel := context.WithCancel(e.ctx)
+	s.cancelTurn = cancel
+	e.emit(Event{Kind: "busy", Text: "Thinking"})
+	e.wg.Add(1)
+	completed := s.completed
+	go func(previous []llm.Message, item job) {
+		defer e.wg.Done()
+		updated, err := e.turn(ctx, previous, item)
+		completed <- turnResult{updated, err}
+	}(append([]llm.Message(nil), s.history...), next)
+}
+
+func anyFallbackQuestions(operations map[string]bridge.Operation) bool {
+	for _, operation := range operations {
+		if len(fallbackQuestions(operation, time.Now())) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) completeTurn(s *runState, result turnResult) {
+	s.cancelTurn()
+	s.cancelTurn = nil
+	s.history = result.history
+	if result.err != nil && !errors.Is(result.err, context.Canceled) {
+		e.emit(Event{Kind: "error", Text: result.err.Error()})
+	}
+	e.emit(Event{Kind: "idle"})
+}
+
+func (e *Engine) handleInput(s *runState, text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	fields := strings.Fields(text)
+	switch {
+	case text == "/stop":
+		e.stopReply(s)
+	case fields[0] == "/help":
+		if len(fields) == 1 {
+			e.emit(Event{Kind: "notice", Text: Help})
+		} else {
+			e.emit(Event{Kind: "error", Text: "Usage: /help"})
+		}
+	case text == "/clear":
+		e.clearConversation(s)
+	case text == "/status":
+		e.emit(Event{Kind: "notice", Text: fmt.Sprintf("MCP connected · watching %d operations · %d queued messages", len(s.operations), len(s.pending))})
+	case text == "/operations":
+		e.control("list_operations", map[string]any{})
+	case strings.HasPrefix(text, "/watch "):
+		e.resumeWatch(s, strings.TrimSpace(strings.TrimPrefix(text, "/watch ")))
+	case strings.HasPrefix(text, "/run "):
+		e.runAction(strings.TrimPrefix(text, "/run "))
+	case strings.HasPrefix(text, "/cancel "):
+		e.control("cancel_operation", map[string]any{"operation_id": strings.TrimSpace(strings.TrimPrefix(text, "/cancel "))})
+	case strings.HasPrefix(text, "/answer "):
+		s.paused = false
+		e.answer(strings.TrimPrefix(text, "/answer "), s.operations)
+	case strings.HasPrefix(text, "/"):
+		e.emit(Event{Kind: "error", Text: "Unknown command. Type /help."})
+	default:
+		e.queueMessage(s, text)
+	}
+}
+
+func (e *Engine) stopReply(s *runState) {
+	s.paused = true
+	notice := ""
+	if s.cancelTurn != nil {
+		s.cancelTurn()
+		notice = "Reply stopped."
+	}
+	s.pending, s.automatic = nil, nil
+	if s.watchingUnsettled() {
+		notice = strings.TrimSpace(notice + " Model review paused; /watch <id> resumes it. Operation updates remain visible.")
+	}
+	if notice == "" {
+		notice = "No reply is running."
+	}
+	e.emit(Event{Kind: "notice", Text: notice})
+}
+
+func (s *runState) watchingUnsettled() bool {
+	for id := range s.watched {
+		if operation, known := s.operations[id]; !known || !operation.Settled() {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) clearConversation(s *runState) {
+	if s.cancelTurn != nil {
+		e.emit(Event{Kind: "error", Text: "Use /stop before clearing the conversation."})
+		return
+	}
+	s.history = nil
+	e.checkpoint(s.history)
+	e.emit(Event{Kind: "notice", Text: "Model conversation cleared. Saved operations are unchanged."})
+}
+
+func (e *Engine) resumeWatch(s *runState, id string) {
+	s.paused = false
+	for key := range s.seen {
+		if key.operationID == id {
+			delete(s.seen, key)
+		}
+	}
+	e.startWatch(s, id)
+	if operation, ok := s.operations[id]; ok {
+		s.automatic = append(s.automatic, decisions(operation, s.seen)...)
+	}
+	e.emit(Event{Kind: "notice", Text: "Watching operation " + id})
+}
+
+func (e *Engine) queueMessage(s *runState, text string) {
+	s.paused = false
+	if len(s.pending) >= 32 {
+		e.emit(Event{Kind: "error", Text: "Too many queued messages; wait for a reply."})
+		return
+	}
+	s.pending = append(s.pending, job{text: text})
+	if s.cancelTurn != nil {
+		e.emit(Event{Kind: "notice", Text: "Message queued; you can keep typing."})
+	}
+}
+
+func (e *Engine) observeUpdate(s *runState, operation bridge.Operation) {
+	if previous, ok := s.operations[operation.ID]; ok && operation.UpdatedAt.Before(previous.UpdatedAt) {
+		return
+	}
+	if _, known := s.operations[operation.ID]; !known {
+		// Opening a saved operation should not replay old operator answers.
+		markAnswersSeen(operation, s.seen)
+	}
+	s.operations[operation.ID] = operation
+	e.emit(Event{Kind: "operation", ID: operation.ID, Operation: &operation})
+	if !s.paused {
+		s.automatic = append(s.automatic, decisions(operation, s.seen)...)
+	}
+}
+
+func markAnswersSeen(operation bridge.Operation, seen map[reviewKey]bool) {
+	for _, question := range operation.Questions {
+		if question.Status == bridge.QuestionAnswered {
+			seen[reviewKey{operationID: operation.ID, questionID: question.ID, status: string(question.Status)}] = true
 		}
 	}
 }

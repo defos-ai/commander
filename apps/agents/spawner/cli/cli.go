@@ -54,12 +54,9 @@ func RunWithOptions(ctx context.Context, args []string, stderr io.Writer, option
 	if err != nil {
 		return err
 	}
-	agentID := configuration.agentID
-	if agentID == "" {
-		agentID, err = id.AgentID(string(spawner.AgentType))
-		if err != nil {
-			return err
-		}
+	agentID, err := resolveAgentID(configuration.agentID)
+	if err != nil {
+		return err
 	}
 	logger = logger.With("service", serviceName, "agent_type", spawner.AgentType, "agent_id", agentID)
 	defer func() {
@@ -78,24 +75,9 @@ func RunWithOptions(ctx context.Context, args []string, stderr io.Writer, option
 			result = errors.Join(result, fmt.Errorf("%w: %w", ErrShutdown, err))
 		}
 	}()
-	selected := []action.Executor{}
-	if configuration.actionNames == nil || len(configuration.actionNames) > 0 {
-		selected, err = spawner.NewActions(dependencies.Runtime, dependencies.Resolver, runtimes.RuntimeKind(configuration.runtime))
-		if err != nil {
-			return err
-		}
-	}
-	if configuration.actionNames != nil {
-		catalog := selected
-		selected = make([]action.Executor, 0, len(configuration.actionNames))
-		for _, name := range configuration.actionNames {
-			for _, executor := range catalog {
-				if executor.Action().Name == name {
-					selected = append(selected, executor)
-					break
-				}
-			}
-		}
+	selected, err := selectActions(configuration, dependencies)
+	if err != nil {
+		return err
 	}
 	instance, err := spawner.NewAgent(agent.AgentConfig{
 		ID:                agentID,
@@ -116,6 +98,41 @@ func RunWithOptions(ctx context.Context, args []string, stderr io.Writer, option
 	}
 	logger.Info("agent starting", "heartbeat_interval", configuration.heartbeatInterval)
 	return instance.Serve(ctx, dependencies.Bus, nil)
+}
+
+// resolveAgentID keeps a configured ID and otherwise generates a fresh one.
+func resolveAgentID(configured string) (string, error) {
+	if configured != "" {
+		return configured, nil
+	}
+	return id.AgentID(string(spawner.AgentType))
+}
+
+// selectActions builds the catalog unless actions were explicitly set empty,
+// then keeps only explicitly named actions in the requested order.
+func selectActions(configuration config, opened *dependencies) ([]action.Executor, error) {
+	selected := []action.Executor{}
+	if configuration.actionNames == nil || len(configuration.actionNames) > 0 {
+		var err error
+		selected, err = spawner.NewActions(opened.Runtime, opened.Resolver, runtimes.RuntimeKind(configuration.runtime))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if configuration.actionNames == nil {
+		return selected, nil
+	}
+	catalog := selected
+	selected = make([]action.Executor, 0, len(configuration.actionNames))
+	for _, name := range configuration.actionNames {
+		for _, executor := range catalog {
+			if executor.Action().Name == name {
+				selected = append(selected, executor)
+				break
+			}
+		}
+	}
+	return selected, nil
 }
 
 func Main(args []string, stderr io.Writer) int {

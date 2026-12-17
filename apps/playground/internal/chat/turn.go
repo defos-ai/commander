@@ -27,58 +27,92 @@ Never invent an Admin URL or assume Admin is running. Keep these viewing instruc
 func (e *Engine) turn(ctx context.Context, history []llm.Message, item job) ([]llm.Message, error) {
 	text := item.text
 	if item.operationID != "" {
-		operation, err := e.commander.Operation(ctx, item.operationID)
-		if err != nil {
+		prompt, answerQuestions, ok, err := e.reviewPrompt(ctx, item)
+		if err != nil || !ok {
 			return history, err
 		}
-		if !relevant(operation, item.reviews) {
-			return history, nil
-		}
-		eligible := fallbackQuestions(operation, time.Now())
-		item.answerQuestions = item.answerQuestions || len(eligible) != 0
-		var state map[string]json.RawMessage
-		if err := json.Unmarshal(operation.Raw, &state); err != nil {
-			return history, err
-		}
-		delete(state, "events")
-		data, _ := json.Marshal(state)
-		text = "Operation update: review preflight and pending decisions, or summarize finished work."
-		var answers []bridge.Question
-		for _, review := range item.reviews {
-			if review.questionID != "" && review.status == string(bridge.QuestionAnswered) {
-				for _, question := range operation.Questions {
-					if question.ID == review.questionID {
-						answers = append(answers, question)
-					}
-				}
-			}
-		}
-		if len(answers) != 0 {
-			answered, _ := json.Marshal(answers)
-			text = "These questions were answered: " + string(answered) + ". Continue using the saved answers and their recorded origins, together with current state."
-		}
-		var pending []bridge.Question
-		for _, review := range item.reviews {
-			if review.status != questionFallback {
-				continue
-			}
-			for _, question := range eligible {
-				if question.ID == review.questionID {
-					pending = append(pending, question)
-				}
-			}
-		}
-		if len(pending) != 0 {
-			questions, _ := json.Marshal(pending)
-			text += " The operator waiting window has ended for these still-pending questions: " + string(questions) + ". Review current evidence and answer with answer_question when justified by the mission and operator guidance. Time passing alone is not approval."
-		}
-		text += " Current state:\n" + bridge.Bounded(data)
+		text = prompt
+		item.answerQuestions = answerQuestions
 	}
 	history = append(history, llm.Message{Role: "user", Text: text})
 	e.checkpoint(history)
+	tools, allowed := e.turnTools(item.answerQuestions)
+	for round := 0; round < 12; round++ {
+		var done bool
+		var err error
+		history, done, err = e.modelRound(ctx, history, tools, allowed)
+		if err != nil || done {
+			return history, err
+		}
+	}
+	return history, errors.New("paused after 12 model/tool rounds; review progress and send a message to continue")
+}
+
+// reviewPrompt builds the user message for a queued operation review. ok is
+// false, with a nil error, when the queued reviews no longer apply.
+func (e *Engine) reviewPrompt(ctx context.Context, item job) (text string, answerQuestions, ok bool, err error) {
+	operation, err := e.commander.Operation(ctx, item.operationID)
+	if err != nil {
+		return "", false, false, err
+	}
+	if !relevant(operation, item.reviews) {
+		return "", false, false, nil
+	}
+	eligible := fallbackQuestions(operation, time.Now())
+	answerQuestions = item.answerQuestions || len(eligible) != 0
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(operation.Raw, &state); err != nil {
+		return "", false, false, err
+	}
+	delete(state, "events")
+	data, _ := json.Marshal(state)
+	text = "Operation update: review preflight and pending decisions, or summarize finished work."
+	if answers := answeredQuestions(operation, item.reviews); len(answers) != 0 {
+		answered, _ := json.Marshal(answers)
+		text = "These questions were answered: " + string(answered) + ". Continue using the saved answers and their recorded origins, together with current state."
+	}
+	if pending := pendingFallbackQuestions(eligible, item.reviews); len(pending) != 0 {
+		questions, _ := json.Marshal(pending)
+		text += " The operator waiting window has ended for these still-pending questions: " + string(questions) + ". Review current evidence and answer with answer_question when justified by the mission and operator guidance. Time passing alone is not approval."
+	}
+	text += " Current state:\n" + bridge.Bounded(data)
+	return text, answerQuestions, true, nil
+}
+
+func answeredQuestions(operation bridge.Operation, reviews []reviewKey) []bridge.Question {
+	var answers []bridge.Question
+	for _, review := range reviews {
+		if review.questionID == "" || review.status != string(bridge.QuestionAnswered) {
+			continue
+		}
+		for _, question := range operation.Questions {
+			if question.ID == review.questionID {
+				answers = append(answers, question)
+			}
+		}
+	}
+	return answers
+}
+
+func pendingFallbackQuestions(eligible []bridge.Question, reviews []reviewKey) []bridge.Question {
+	var pending []bridge.Question
+	for _, review := range reviews {
+		if review.status != questionFallback {
+			continue
+		}
+		for _, question := range eligible {
+			if question.ID == review.questionID {
+				pending = append(pending, question)
+			}
+		}
+	}
+	return pending
+}
+
+func (e *Engine) turnTools(answerQuestions bool) ([]llm.Tool, map[string]bool) {
 	var tools []llm.Tool
 	for _, tool := range e.commander.Tools() {
-		if tool.Name != "answer_question" || item.answerQuestions {
+		if tool.Name != "answer_question" || answerQuestions {
 			tools = append(tools, tool)
 		}
 	}
@@ -86,42 +120,55 @@ func (e *Engine) turn(ctx context.Context, history []llm.Message, item job) ([]l
 	for _, tool := range tools {
 		allowed[tool.Name] = true
 	}
-	for round := 0; round < 12; round++ {
-		if err := ctx.Err(); err != nil {
-			return history, err
-		}
-		size := 0
-		for _, message := range history {
-			size += len(message.Text) + len(message.Native)
-		}
-		if size > 2<<20 {
-			return history, errors.New("conversation is full; use /clear, then /watch <id> to resume with current state")
-		}
-		e.emit(Event{Kind: "response"})
-		reply, err := e.model.Complete(ctx, instructions+"\nCommander MCP instructions:\n"+e.commander.Instructions(), history, tools, func(delta string) { e.emit(Event{Kind: "delta", Text: delta}) })
-		e.emit(Event{Kind: "response_end"})
-		if err != nil {
-			return history, err
-		}
-		history = append(history, reply)
-		e.checkpoint(history)
-		if len(reply.Calls) == 0 {
-			return history, nil
-		}
-		for _, call := range reply.Calls {
-			var result bridge.Result
-			if err := ctx.Err(); err != nil {
-				result = bridge.Result{IsError: true, Text: err.Error()}
-				e.reportCall(call, result)
-			} else if !allowed[call.Name] {
-				result = bridge.Result{IsError: true, Text: "This tool is not available in the current model turn. Question answers require a pending question whose fallback_at has passed."}
-				e.reportCall(call, result)
-			} else {
-				result = e.call(ctx, call)
-			}
-			history = append(history, llm.Message{Role: "tool", CallID: call.ID, Name: call.Name, Text: result.Text})
-			e.checkpoint(history)
-		}
+	return tools, allowed
+}
+
+// modelRound runs one model completion and its tool calls. done reports that
+// the model replied without tool calls, ending the turn.
+func (e *Engine) modelRound(ctx context.Context, history []llm.Message, tools []llm.Tool, allowed map[string]bool) ([]llm.Message, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return history, false, err
 	}
-	return history, errors.New("paused after 12 model/tool rounds; review progress and send a message to continue")
+	if historySize(history) > 2<<20 {
+		return history, false, errors.New("conversation is full; use /clear, then /watch <id> to resume with current state")
+	}
+	e.emit(Event{Kind: "response"})
+	reply, err := e.model.Complete(ctx, instructions+"\nCommander MCP instructions:\n"+e.commander.Instructions(), history, tools, func(delta string) { e.emit(Event{Kind: "delta", Text: delta}) })
+	e.emit(Event{Kind: "response_end"})
+	if err != nil {
+		return history, false, err
+	}
+	history = append(history, reply)
+	e.checkpoint(history)
+	if len(reply.Calls) == 0 {
+		return history, true, nil
+	}
+	for _, call := range reply.Calls {
+		result := e.toolResult(ctx, call, allowed)
+		history = append(history, llm.Message{Role: "tool", CallID: call.ID, Name: call.Name, Text: result.Text})
+		e.checkpoint(history)
+	}
+	return history, false, nil
+}
+
+func historySize(history []llm.Message) int {
+	size := 0
+	for _, message := range history {
+		size += len(message.Text) + len(message.Native)
+	}
+	return size
+}
+
+func (e *Engine) toolResult(ctx context.Context, call llm.Call, allowed map[string]bool) bridge.Result {
+	var result bridge.Result
+	if err := ctx.Err(); err != nil {
+		result = bridge.Result{IsError: true, Text: err.Error()}
+		e.reportCall(call, result)
+	} else if !allowed[call.Name] {
+		result = bridge.Result{IsError: true, Text: "This tool is not available in the current model turn. Question answers require a pending question whose fallback_at has passed."}
+		e.reportCall(call, result)
+	} else {
+		result = e.call(ctx, call)
+	}
+	return result
 }

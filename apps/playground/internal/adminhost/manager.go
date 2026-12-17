@@ -53,16 +53,9 @@ func (m *Manager) Start(ctx context.Context, args []string) (string, error) {
 		m.mu.Unlock()
 		return "", context.Canceled
 	}
-	if running := m.server; running != nil {
-		select {
-		case <-running.done:
-			running.stop()
-			m.server = nil
-		default:
-			address := running.url
-			m.mu.Unlock()
-			return address, nil
-		}
+	if address, ok := m.runningURLLocked(); ok {
+		m.mu.Unlock()
+		return address, nil
 	}
 	serverContext, stop := context.WithCancel(m.ctx)
 	running := &server{stop: stop, done: make(chan struct{}), ready: make(chan net.Addr, 1)}
@@ -82,14 +75,9 @@ func (m *Manager) Start(ctx context.Context, args []string) (string, error) {
 	var err error
 	select {
 	case address := <-running.ready:
-		m.mu.Lock()
-		if !m.closed && m.ctx.Err() == nil && startup.Err() == nil {
-			running.url = localURL(address)
-			address := running.url
-			m.mu.Unlock()
-			return address, nil
+		if url, ok := m.publishReady(startup, running, address); ok {
+			return url, nil
 		}
-		m.mu.Unlock()
 		err = startup.Err()
 		if err == nil {
 			err = context.Canceled
@@ -110,6 +98,34 @@ func (m *Manager) Start(ctx context.Context, args []string) (string, error) {
 	m.server = nil
 	m.mu.Unlock()
 	return "", err
+}
+
+// runningURLLocked returns a live server's URL and discards a stopped one.
+// The caller holds m.mu.
+func (m *Manager) runningURLLocked() (string, bool) {
+	running := m.server
+	if running == nil {
+		return "", false
+	}
+	select {
+	case <-running.done:
+		running.stop()
+		m.server = nil
+		return "", false
+	default:
+		return running.url, true
+	}
+}
+
+// publishReady records the ready URL unless the manager or startup ended first.
+func (m *Manager) publishReady(startup context.Context, running *server, address net.Addr) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.ctx.Err() != nil || startup.Err() != nil {
+		return "", false
+	}
+	running.url = localURL(address)
+	return running.url, true
 }
 
 func (m *Manager) arguments(args []string) []string {

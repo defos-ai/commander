@@ -24,28 +24,10 @@ func runSessions(ctx context.Context, configuration config, stdout io.Writer) er
 		return &UsageError{cause: err}
 	}
 	defer api.Close()
-	if args[0] == "list" {
-		items, err := adminsessions.List(ctx, api, adminsessions.Filter{ScopeID: configuration.scopeID, OwnerAgentID: configuration.ownerID})
-		if err != nil {
-			return err
-		}
-		if configuration.json {
-			return writeJSON(stdout, struct {
-				Items []adminsessions.Session `json:"items"`
-			}{Items: items})
-		}
-		if len(items) == 0 {
-			_, err := fmt.Fprintln(stdout, "No sessions.")
-			return err
-		}
-		for _, item := range items {
-			if _, err := fmt.Fprintf(stdout, "%s · %s · %s · %s\n", item.ID, item.State, item.Disposition, sessionOwner(item)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if args[0] == "inspect" {
+	switch args[0] {
+	case "list":
+		return listSessions(ctx, api, configuration, stdout)
+	case "inspect":
 		item, err := adminsessions.Get(ctx, api, args[1])
 		if err != nil {
 			return err
@@ -55,7 +37,33 @@ func runSessions(ctx context.Context, configuration config, stdout io.Writer) er
 		}
 		return showSession(stdout, item)
 	}
-	result, err := adminsessions.Control(ctx, api, args[1], args[0], configuration.requestID)
+	return controlSession(ctx, api, args[1], args[0], configuration, stdout)
+}
+
+func listSessions(ctx context.Context, api *client.Client, configuration config, stdout io.Writer) error {
+	items, err := adminsessions.List(ctx, api, adminsessions.Filter{ScopeID: configuration.scopeID, OwnerAgentID: configuration.ownerID})
+	if err != nil {
+		return err
+	}
+	if configuration.json {
+		return writeJSON(stdout, struct {
+			Items []adminsessions.Session `json:"items"`
+		}{Items: items})
+	}
+	if len(items) == 0 {
+		_, err := fmt.Fprintln(stdout, "No sessions.")
+		return err
+	}
+	for _, item := range items {
+		if _, err := fmt.Fprintf(stdout, "%s · %s · %s · %s\n", item.ID, item.State, item.Disposition, sessionOwner(item)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func controlSession(ctx context.Context, api *client.Client, sessionID, method string, configuration config, stdout io.Writer) error {
+	result, err := adminsessions.Control(ctx, api, sessionID, method, configuration.requestID)
 	if err != nil {
 		return err
 	}

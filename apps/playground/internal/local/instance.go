@@ -131,15 +131,23 @@ func (i Instance) validate() error {
 		if entry.optional && entry.address == "" {
 			continue
 		}
-		endpoint, err := url.Parse(entry.address)
-		if err != nil || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" || endpoint.RawPath != "" ||
-			(endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Path != entry.path || net.ParseIP(endpoint.Hostname()) == nil {
-			return errors.New("invalid local instance endpoint")
+		if err := validateEndpoint(entry.address, entry.path); err != nil {
+			return err
 		}
-		port, err := strconv.Atoi(endpoint.Port())
-		if err != nil || port < 1 || port > 65535 {
-			return errors.New("invalid local instance endpoint port")
-		}
+	}
+	return nil
+}
+
+// validateEndpoint accepts only a plain HTTP(S) IP-literal URL with an explicit port.
+func validateEndpoint(address, path string) error {
+	endpoint, err := url.Parse(address)
+	if err != nil || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" || endpoint.RawPath != "" ||
+		(endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Path != path || net.ParseIP(endpoint.Hostname()) == nil {
+		return errors.New("invalid local instance endpoint")
+	}
+	port, err := strconv.Atoi(endpoint.Port())
+	if err != nil || port < 1 || port > 65535 {
+		return errors.New("invalid local instance endpoint port")
 	}
 	return nil
 }

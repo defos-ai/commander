@@ -11,6 +11,35 @@ import (
 )
 
 func (c *Client) responses(ctx context.Context, system string, history []Message, tools []Tool, delta func(string)) (Message, error) {
+	input, err := responsesInput(history)
+	if err != nil {
+		return Message{}, err
+	}
+	body := map[string]any{
+		"model": c.config.Model, "instructions": system, "input": input,
+		"stream": true, "store": false, "include": []string{"reasoning.encrypted_content"},
+		"max_output_tokens": 16384,
+	}
+	if len(tools) != 0 {
+		body["tools"] = responsesTools(tools)
+	}
+	response, err := c.request(ctx, http.MethodPost, "/responses", body)
+	if err != nil {
+		return Message{}, err
+	}
+	defer response.Body.Close()
+	state := &responsesStream{client: c, delta: delta, header: response.Header}
+	err = stream(response.Body, state.handle)
+	if err != nil {
+		return Message{}, err
+	}
+	if len(state.output) == 0 || bytes.Equal(state.output, []byte("null")) {
+		return Message{}, errors.New("model stream ended before completion; no tool calls were executed")
+	}
+	return responseMessage(state.output)
+}
+
+func responsesInput(history []Message) ([]any, error) {
 	input := make([]any, 0, len(history))
 	for _, message := range history {
 		switch {
@@ -19,7 +48,7 @@ func (c *Client) responses(ctx context.Context, system string, history []Message
 			// message phases and function calls. No server-side conversation is needed.
 			var items []json.RawMessage
 			if err := json.Unmarshal(message.Native, &items); err != nil {
-				return Message{}, fmt.Errorf("invalid Responses history: %w", err)
+				return nil, fmt.Errorf("invalid Responses history: %w", err)
 			}
 			for _, item := range items {
 				input = append(input, item)
@@ -30,81 +59,75 @@ func (c *Client) responses(ctx context.Context, system string, history []Message
 			input = append(input, map[string]any{"role": message.Role, "content": message.Text})
 		}
 	}
-	body := map[string]any{
-		"model": c.config.Model, "instructions": system, "input": input,
-		"stream": true, "store": false, "include": []string{"reasoning.encrypted_content"},
-		"max_output_tokens": 16384,
+	return input, nil
+}
+
+func responsesTools(tools []Tool) []any {
+	functions := make([]any, 0, len(tools))
+	for _, tool := range tools {
+		// MCP schemas may contain optional properties; do not normalize them
+		// into required fields through Responses' default strict mode.
+		functions = append(functions, map[string]any{
+			"type": "function", "name": tool.Name, "description": tool.Description,
+			"parameters": tool.Schema, "strict": false,
+		})
 	}
-	if len(tools) != 0 {
-		functions := make([]any, 0, len(tools))
-		for _, tool := range tools {
-			// MCP schemas may contain optional properties; do not normalize them
-			// into required fields through Responses' default strict mode.
-			functions = append(functions, map[string]any{
-				"type": "function", "name": tool.Name, "description": tool.Description,
-				"parameters": tool.Schema, "strict": false,
-			})
-		}
-		body["tools"] = functions
-	}
-	response, err := c.request(ctx, http.MethodPost, "/responses", body)
-	if err != nil {
-		return Message{}, err
-	}
-	defer response.Body.Close()
-	var output json.RawMessage
-	generated := false
-	err = stream(response.Body, func(data []byte) error {
-		if bytes.Equal(data, []byte("[DONE]")) {
-			generated = true
-			return nil
-		}
-		var event struct {
-			Type     string `json:"type"`
-			Delta    string `json:"delta"`
-			Response struct {
-				Status            string          `json:"status"`
-				Output            json.RawMessage `json:"output"`
-				Error             json.RawMessage `json:"error"`
-				IncompleteDetails json.RawMessage `json:"incomplete_details"`
-			} `json:"response"`
-		}
-		if err := json.Unmarshal(data, &event); err != nil {
-			return fmt.Errorf("invalid model stream: %w", err)
-		}
-		switch event.Type {
-		case "response.created", "response.queued", "response.in_progress":
-			generated = generated || responseHasOutput(event.Response.Output)
-		case "response.output_text.delta", "response.refusal.delta":
-			generated = true
-			if delta != nil {
-				delta(event.Delta)
-			}
-		case "response.completed":
-			generated = true
-			if event.Response.Status != "completed" {
-				return errors.New("model response did not complete; no tool calls were executed")
-			}
-			output = event.Response.Output
-		case "response.failed":
-			return c.responseError("model response failed; no tool calls were executed", event.Response.Error, response.Header, !generated && !responseHasOutput(event.Response.Output))
-		case "response.incomplete":
-			return c.diagnosticError("model response incomplete; no tool calls were executed", event.Response.IncompleteDetails)
-		case "error":
-			return c.responseError("model reported a streaming error", data, response.Header, !generated)
-		default:
-			// Reasoning, tool calls and unrecognized events may indicate work.
-			generated = true
-		}
+	return functions
+}
+
+// responsesStream tracks whether the provider may have generated work, which
+// decides whether a reported rate limit is safe to retry.
+type responsesStream struct {
+	client    *Client
+	delta     func(string)
+	header    http.Header
+	output    json.RawMessage
+	generated bool
+}
+
+func (s *responsesStream) handle(data []byte) error {
+	if bytes.Equal(data, []byte("[DONE]")) {
+		s.generated = true
 		return nil
-	})
-	if err != nil {
-		return Message{}, err
 	}
-	if len(output) == 0 || bytes.Equal(output, []byte("null")) {
-		return Message{}, errors.New("model stream ended before completion; no tool calls were executed")
+	var event struct {
+		Type     string `json:"type"`
+		Delta    string `json:"delta"`
+		Response struct {
+			Status            string          `json:"status"`
+			Output            json.RawMessage `json:"output"`
+			Error             json.RawMessage `json:"error"`
+			IncompleteDetails json.RawMessage `json:"incomplete_details"`
+		} `json:"response"`
 	}
-	return responseMessage(output)
+	if err := json.Unmarshal(data, &event); err != nil {
+		return fmt.Errorf("invalid model stream: %w", err)
+	}
+	switch event.Type {
+	case "response.created", "response.queued", "response.in_progress":
+		s.generated = s.generated || responseHasOutput(event.Response.Output)
+	case "response.output_text.delta", "response.refusal.delta":
+		s.generated = true
+		if s.delta != nil {
+			s.delta(event.Delta)
+		}
+	case "response.completed":
+		s.generated = true
+		if event.Response.Status != "completed" {
+			return errors.New("model response did not complete; no tool calls were executed")
+		}
+		s.output = event.Response.Output
+	case "response.failed":
+		return s.client.responseError("model response failed; no tool calls were executed", event.Response.Error, s.header, !s.generated && !responseHasOutput(event.Response.Output))
+	case "response.incomplete":
+		return s.client.diagnosticError("model response incomplete; no tool calls were executed", event.Response.IncompleteDetails)
+	case "error":
+		return s.client.responseError("model reported a streaming error", data, s.header, !s.generated)
+	default:
+		// Reasoning, tool calls and unrecognized events may indicate work.
+		s.generated = true
+	}
+	return nil
 }
 
 func responseHasOutput(output json.RawMessage) bool {

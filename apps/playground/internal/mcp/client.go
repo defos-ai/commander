@@ -257,30 +257,14 @@ func (o Operation) MissingSecrets() []secrets.Key {
 	if o.Status != "planning" && o.Status != "running" && o.Status != "waiting" {
 		return nil
 	}
-	var missing []secrets.Key
-	seen := map[secrets.Key]bool{}
-	collect := func(agentType string, requirements []actions.Requirement) {
-		if !id.ValidType(agentType) {
-			return
-		}
-		for _, requirement := range requirements {
-			if requirement.Kind != actions.SecretRequirement {
-				continue
-			}
-			key := secrets.Key{Name: requirement.Name}
-			if key.Validate() == nil && !seen[key] {
-				seen[key] = true
-				missing = append(missing, key)
-			}
-		}
-	}
+	collector := secretCollector{seen: map[secrets.Key]bool{}}
 	if o.Preflight != nil && !o.Preflight.Ready {
 		for _, action := range o.Preflight.Actions {
 			if len(action.ReadyAgentIDs) != 0 {
 				continue
 			}
 			for _, agent := range action.UnavailableAgents {
-				collect(agent.AgentType, agent.MissingRequirements)
+				collector.collect(agent.AgentType, agent.MissingRequirements)
 			}
 		}
 	}
@@ -289,13 +273,35 @@ func (o Operation) MissingSecrets() []secrets.Key {
 	now := time.Now()
 	for _, task := range o.Tasks {
 		if task.Status == "running" && task.DeadlineAt != nil && now.Before(*task.DeadlineAt) {
-			collect(task.AgentType, task.MissingRequirements)
+			collector.collect(task.AgentType, task.MissingRequirements)
 		}
 	}
-	slices.SortFunc(missing, func(a, b secrets.Key) int {
+	slices.SortFunc(collector.missing, func(a, b secrets.Key) int {
 		return strings.Compare(a.Name, b.Name)
 	})
-	return missing
+	return collector.missing
+}
+
+// secretCollector keeps the first occurrence of each valid secret requirement.
+type secretCollector struct {
+	missing []secrets.Key
+	seen    map[secrets.Key]bool
+}
+
+func (c *secretCollector) collect(agentType string, requirements []actions.Requirement) {
+	if !id.ValidType(agentType) {
+		return
+	}
+	for _, requirement := range requirements {
+		if requirement.Kind != actions.SecretRequirement {
+			continue
+		}
+		key := secrets.Key{Name: requirement.Name}
+		if key.Validate() == nil && !c.seen[key] {
+			c.seen[key] = true
+			c.missing = append(c.missing, key)
+		}
+	}
 }
 
 // PreflightSecrets contains declared reusable requirements, before execution.

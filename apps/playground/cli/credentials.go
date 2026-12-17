@@ -24,75 +24,108 @@ func showCredentials(args []string, output io.Writer) error {
 	if len(args) == 0 || (args[0] != "api" && args[0] != "mcp") {
 		return errors.New("usage: commander credentials api|mcp")
 	}
-	var raw, help bool
-	var directory string
-	var directoryProvided bool
-	for i := 1; i < len(args); i++ {
-		option := args[i]
-		switch option {
-		case "--raw":
-			raw = true
-		case "--help", "-h":
-			help = true
-		case "--state-dir":
-			i++
-			if i >= len(args) || args[i] == "" || strings.HasPrefix(args[i], "--") {
-				return errors.New("usage: commander credentials api|mcp")
-			}
-			directory, directoryProvided = args[i], true
-		default:
-			if !strings.HasPrefix(option, "--state-dir=") || len(option) == len("--state-dir=") {
-				return errors.New("usage: commander credentials api|mcp")
-			}
-			directory, directoryProvided = strings.TrimPrefix(option, "--state-dir="), true
-		}
-	}
-	if help {
-		_, err := fmt.Fprintln(output, credentialUsage)
-		return err
-	}
-	environment, temporary, err := credentialEnvironment()
+	options, err := parseCredentialOptions(args[1:])
 	if err != nil {
 		return err
 	}
-	if !directoryProvided {
+	if options.help {
+		_, err := fmt.Fprintln(output, credentialUsage)
+		return err
+	}
+	api, mcp, err := resolveCredentials(args[0], options)
+	if err != nil {
+		return err
+	}
+	if args[0] == "api" {
+		return printAPICredentials(output, api, options.raw)
+	}
+	return printMCPCredentials(output, mcp, options.raw)
+}
+
+type credentialOptions struct {
+	raw, help         bool
+	directory         string
+	directoryProvided bool
+}
+
+func parseCredentialOptions(args []string) (credentialOptions, error) {
+	var options credentialOptions
+	for i := 0; i < len(args); i++ {
+		option := args[i]
+		switch option {
+		case "--raw":
+			options.raw = true
+		case "--help", "-h":
+			options.help = true
+		case "--state-dir":
+			i++
+			if i >= len(args) || args[i] == "" || strings.HasPrefix(args[i], "--") {
+				return options, errors.New("usage: commander credentials api|mcp")
+			}
+			options.directory, options.directoryProvided = args[i], true
+		default:
+			if !strings.HasPrefix(option, "--state-dir=") || len(option) == len("--state-dir=") {
+				return options, errors.New("usage: commander credentials api|mcp")
+			}
+			options.directory, options.directoryProvided = strings.TrimPrefix(option, "--state-dir="), true
+		}
+	}
+	return options, nil
+}
+
+// resolveCredentials prefers environment credentials and falls back to the
+// saved all-in-one credentials only when the requested value is missing.
+func resolveCredentials(kind string, options credentialOptions) (host.BasicCredentials, host.BearerCredentials, error) {
+	environment, temporary, err := credentialEnvironment()
+	if err != nil {
+		return host.BasicCredentials{}, host.BearerCredentials{}, err
+	}
+	directory := options.directory
+	if !options.directoryProvided {
 		directory = environment["COMMANDER_STATE_DIR"]
 	}
 	api := host.BasicCredentials{Username: environment["API_USERNAME"], Password: environment["API_PASSWORD"]}
 	mcp := host.BearerCredentials{Token: environment["MCP_TOKEN"]}
-	if !temporary && ((args[0] == "api" && api.Password == "") || (args[0] == "mcp" && mcp.Token == "")) {
-		directory, err = stateDirectory(directory)
-		if err != nil {
-			return err
-		}
-		savedAPI, savedMCP, readErr := local.SavedCredentials(filepath.Join(directory, "local"))
-		err = readErr
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("read saved all-in-one credentials: %w", err)
-		}
-		if err == nil {
-			if args[0] == "api" && api.Username != "" && api.Username != savedAPI.Username {
-				return errors.New("API_USERNAME conflicts with saved all-in-one credentials")
-			}
-			api, mcp = savedAPI, savedMCP
-		}
+	if temporary || (kind == "api" && api.Password != "") || (kind == "mcp" && mcp.Token != "") {
+		return api, mcp, nil
 	}
-	if args[0] == "api" {
-		value := api
-		if err := value.Validate(); err != nil {
-			if errors.Is(err, host.ErrMissingCredentials) {
-				return errors.New("API_USERNAME and API_PASSWORD must be set in this environment or saved under --state-dir; temporary all-in-one credentials use /credentials inside Playground")
-			}
-			return fmt.Errorf("API_USERNAME/API_PASSWORD: %w", err)
+	return savedCredentials(kind, directory, api, mcp)
+}
+
+func savedCredentials(kind, configured string, api host.BasicCredentials, mcp host.BearerCredentials) (host.BasicCredentials, host.BearerCredentials, error) {
+	directory, err := stateDirectory(configured)
+	if err != nil {
+		return api, mcp, err
+	}
+	savedAPI, savedMCP, err := local.SavedCredentials(filepath.Join(directory, "local"))
+	if errors.Is(err, os.ErrNotExist) {
+		return api, mcp, nil
+	}
+	if err != nil {
+		return api, mcp, fmt.Errorf("read saved all-in-one credentials: %w", err)
+	}
+	if kind == "api" && api.Username != "" && api.Username != savedAPI.Username {
+		return api, mcp, errors.New("API_USERNAME conflicts with saved all-in-one credentials")
+	}
+	return savedAPI, savedMCP, nil
+}
+
+func printAPICredentials(output io.Writer, value host.BasicCredentials, raw bool) error {
+	if err := value.Validate(); err != nil {
+		if errors.Is(err, host.ErrMissingCredentials) {
+			return errors.New("API_USERNAME and API_PASSWORD must be set in this environment or saved under --state-dir; temporary all-in-one credentials use /credentials inside Playground")
 		}
-		if raw {
-			_, err = fmt.Fprintln(output, value.Password)
-			return err
-		}
-		_, err = fmt.Fprintf(output, "Username: %s\nPassword: %s\n", value.Username, value.Password)
+		return fmt.Errorf("API_USERNAME/API_PASSWORD: %w", err)
+	}
+	if raw {
+		_, err := fmt.Fprintln(output, value.Password)
 		return err
 	}
-	value := mcp
+	_, err := fmt.Fprintf(output, "Username: %s\nPassword: %s\n", value.Username, value.Password)
+	return err
+}
+
+func printMCPCredentials(output io.Writer, value host.BearerCredentials, raw bool) error {
 	if err := value.Validate(); err != nil {
 		if errors.Is(err, host.ErrMissingCredentials) {
 			return errors.New("MCP_TOKEN must be set in this environment or saved under --state-dir; a temporary all-in-one token uses /credentials inside Playground")
@@ -100,10 +133,10 @@ func showCredentials(args []string, output io.Writer) error {
 		return fmt.Errorf("MCP_TOKEN: %w", err)
 	}
 	if raw {
-		_, err = fmt.Fprintln(output, value.Token)
+		_, err := fmt.Fprintln(output, value.Token)
 		return err
 	}
-	_, err = fmt.Fprintf(output, "Token: %s\n", value.Token)
+	_, err := fmt.Fprintf(output, "Token: %s\n", value.Token)
 	return err
 }
 
