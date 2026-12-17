@@ -101,10 +101,7 @@ func StartWithOptions(ctx context.Context, options Options) (session *Session, e
 	}
 	mcpReady := make(chan struct{})
 	s.start("MCP", func(ctx context.Context) error {
-		address := os.Getenv("MCP_LISTEN_ADDRESS")
-		if address == "" {
-			address = "127.0.0.1:4273"
-		}
+		address := listenAddress("MCP_LISTEN_ADDRESS", "127.0.0.1:4273")
 		args := append(append([]string{}, common...), database, "--listen-address="+address)
 		return mcpcli.RunWithOptions(ctx, args, s.log, mcpcli.Options{Application: "commander", InstanceID: s.InstanceID, Credentials: &s.MCPCredentials, Ready: func(address net.Addr) {
 			s.MCPURL = localHTTPURL(address) + "/mcp"
@@ -116,10 +113,7 @@ func StartWithOptions(ctx context.Context, options Options) (session *Session, e
 	}
 	apiReady := make(chan struct{})
 	s.start("API", func(ctx context.Context) error {
-		address := os.Getenv("API_LISTEN_ADDRESS")
-		if address == "" {
-			address = "127.0.0.1:4274"
-		}
+		address := listenAddress("API_LISTEN_ADDRESS", "127.0.0.1:4274")
 		args := append(append([]string{}, common...), database, "--listen-address="+address)
 		return apicli.RunWithOptions(ctx, args, s.log, apicli.Options{Application: "commander", InstanceID: s.InstanceID, Credentials: &s.APICredentials, SecretCipher: cipher, Ready: func(address net.Addr) {
 			s.APIURL = localHTTPURL(address)
@@ -155,12 +149,7 @@ func StartWithOptions(ctx context.Context, options Options) (session *Session, e
 	if err = s.awaitAgents(startup, expected); err != nil {
 		return nil, err
 	}
-	s.admin = adminhost.New(s.Context, s.log, s.APIURL)
-	s.AdminURL, err = s.ServeAdmin(startup, nil)
-	if err != nil {
-		fmt.Fprintf(s.log, "Admin UI startup: %v\n", err)
-		s.Notices = append(s.Notices, "Admin UI unavailable; Commander is ready. Use --debug for details.")
-	}
+	s.startAdmin(startup)
 	if err = s.Context.Err(); err != nil {
 		return nil, context.Cause(s.Context)
 	}
@@ -168,12 +157,33 @@ func StartWithOptions(ctx context.Context, options Options) (session *Session, e
 		return nil, err
 	}
 	s.startShutdownWatcher()
-	stateNotice := "Temporary session · results deleted on exit"
-	if s.persistent {
-		stateNotice = "Persistent session · results retained between runs"
-	}
-	s.Notices = append(s.Notices, "\nTry: Create a Hacker News digest.\n\n"+stateNotice)
+	s.Notices = append(s.Notices, "\nTry: Create a Hacker News digest.\n\n"+s.stateNotice())
 	return s, nil
+}
+
+func listenAddress(variable, fallback string) string {
+	if address := os.Getenv(variable); address != "" {
+		return address
+	}
+	return fallback
+}
+
+// startAdmin is optional: a failure is logged and noticed, never returned.
+func (s *Session) startAdmin(startup context.Context) {
+	s.admin = adminhost.New(s.Context, s.log, s.APIURL)
+	var err error
+	s.AdminURL, err = s.ServeAdmin(startup, nil)
+	if err != nil {
+		fmt.Fprintf(s.log, "Admin UI startup: %v\n", err)
+		s.Notices = append(s.Notices, "Admin UI unavailable; Commander is ready. Use --debug for details.")
+	}
+}
+
+func (s *Session) stateNotice() string {
+	if s.persistent {
+		return "Persistent session · results retained between runs"
+	}
+	return "Temporary session · results deleted on exit"
 }
 
 func awaitReady(ctx context.Context, ready <-chan struct{}) error {

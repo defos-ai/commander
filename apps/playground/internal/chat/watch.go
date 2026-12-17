@@ -12,76 +12,34 @@ import (
 	"github.com/defos-ai/commander/framework/domain/secrets"
 )
 
+// watchState is what one watch goroutine last published for an operation.
+type watchState struct {
+	cursor        string
+	updatedAt     time.Time
+	progress      bridge.Progress
+	missing       []secrets.Key
+	fallback      []string
+	first, failed bool
+}
+
 func (e *Engine) watch(id string) {
-	var cursor string
-	var updatedAt time.Time
-	var progress bridge.Progress
-	var missing []secrets.Key
-	var fallback []string
-	first, failed := true, false
+	s := watchState{first: true}
 	for e.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(e.ctx, 40*time.Second)
-		// Agent-reported waits can change without a saved operation event.
-		waitSeconds := 2
-		if first {
-			waitSeconds = 0
-		}
-		args, _ := json.Marshal(map[string]any{"operation_id": id, "cursor": cursor, "wait_seconds": waitSeconds})
-		result, err := e.commander.Call(ctx, "operation_events", args)
-		if err == nil && result.IsError {
-			err = fmt.Errorf("%s", result.Text)
-		}
-		if err == nil {
-			var page struct {
-				Next string `json:"next_cursor"`
-			}
-			err = json.Unmarshal(result.Data, &page)
-			if err == nil {
-				cursor = page.Next
-			}
-		}
-		if err == nil {
-			var operation bridge.Operation
-			operation, err = e.commander.Operation(ctx, id)
-			if err == nil {
-				currentMissing := operation.MissingSecrets()
-				var currentFallback []string
-				for _, question := range fallbackQuestions(operation, time.Now()) {
-					currentFallback = append(currentFallback, question.ID)
-				}
-				if first || !operation.UpdatedAt.Equal(updatedAt) || !sameProgress(operation.Progress, progress) || !slices.Equal(currentMissing, missing) || !slices.Equal(currentFallback, fallback) || failed {
-					select {
-					case e.updates <- operation:
-					case <-e.ctx.Done():
-						cancel()
-						return
-					}
-				}
-				updatedAt = operation.UpdatedAt
-				progress = operation.Progress
-				missing = currentMissing
-				fallback = currentFallback
-				first = false
-				if failed {
-					e.emit(Event{Kind: "success", Text: "Operation updates resumed: " + id})
-				}
-				failed = false
-				if operation.Settled() {
-					cancel()
-					return
-				}
-			}
-		}
+		stop, err := e.pollOperation(ctx, id, &s)
 		cancel()
+		if stop {
+			return
+		}
 		if err != nil {
-			if !failed {
+			if !s.failed {
 				e.emit(Event{Kind: "error", Text: "Operation updates unavailable for " + id + "; retrying in the background."})
 			}
-			failed = true
+			s.failed = true
 		}
 		// Also avoids a busy loop against servers that return an empty page early.
 		delay := 250 * time.Millisecond
-		if failed {
+		if s.failed {
 			delay = 3 * time.Second
 		}
 		timer := time.NewTimer(delay)
@@ -92,6 +50,70 @@ func (e *Engine) watch(id string) {
 		case <-timer.C:
 		}
 	}
+}
+
+// pollOperation waits for the next event page, then publishes the operation
+// when it changed. stop reports that the engine closed or the operation settled.
+func (e *Engine) pollOperation(ctx context.Context, id string, s *watchState) (stop bool, err error) {
+	if err := e.advanceCursor(ctx, id, s); err != nil {
+		return false, err
+	}
+	operation, err := e.commander.Operation(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	currentMissing := operation.MissingSecrets()
+	var currentFallback []string
+	for _, question := range fallbackQuestions(operation, time.Now()) {
+		currentFallback = append(currentFallback, question.ID)
+	}
+	if s.changed(operation, currentMissing, currentFallback) {
+		select {
+		case e.updates <- operation:
+		case <-e.ctx.Done():
+			return true, nil
+		}
+	}
+	s.updatedAt = operation.UpdatedAt
+	s.progress = operation.Progress
+	s.missing = currentMissing
+	s.fallback = currentFallback
+	s.first = false
+	if s.failed {
+		e.emit(Event{Kind: "success", Text: "Operation updates resumed: " + id})
+	}
+	s.failed = false
+	return operation.Settled(), nil
+}
+
+// advanceCursor keeps the previous cursor when the page cannot be read.
+func (e *Engine) advanceCursor(ctx context.Context, id string, s *watchState) error {
+	// Agent-reported waits can change without a saved operation event.
+	waitSeconds := 2
+	if s.first {
+		waitSeconds = 0
+	}
+	args, _ := json.Marshal(map[string]any{"operation_id": id, "cursor": s.cursor, "wait_seconds": waitSeconds})
+	result, err := e.commander.Call(ctx, "operation_events", args)
+	if err == nil && result.IsError {
+		err = fmt.Errorf("%s", result.Text)
+	}
+	if err != nil {
+		return err
+	}
+	var page struct {
+		Next string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(result.Data, &page); err != nil {
+		return err
+	}
+	s.cursor = page.Next
+	return nil
+}
+
+func (s *watchState) changed(operation bridge.Operation, missing []secrets.Key, fallback []string) bool {
+	return s.first || !operation.UpdatedAt.Equal(s.updatedAt) || !sameProgress(operation.Progress, s.progress) ||
+		!slices.Equal(missing, s.missing) || !slices.Equal(fallback, s.fallback) || s.failed
 }
 
 func sameProgress(a, b bridge.Progress) bool {

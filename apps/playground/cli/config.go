@@ -52,6 +52,50 @@ func (c *config) configureLocalSession(session *local.Session) {
 
 func configuration(args []string, stderr io.Writer) (config, error) {
 	var c config
+	flags := c.flagSet(stderr)
+	if err := flags.Parse(args); err != nil {
+		return c, err
+	}
+	if flags.NArg() != 0 {
+		return c, errors.New("unexpected positional arguments; run commander --help")
+	}
+	if c.Headless && !c.AllInOne {
+		return c, errors.New("--headless requires --all-in-one")
+	}
+	c.provided = make(map[string]bool)
+	flags.Visit(func(f *flag.Flag) { c.provided[f.Name] = true })
+	if err := c.checkAllInOneFlags(); err != nil {
+		return c, err
+	}
+	if err := c.applyTemporaryEnvironment(); err != nil {
+		return c, err
+	}
+	if c.Headless {
+		return c, nil
+	}
+	if err := c.configureAdminURL(); err != nil {
+		return c, err
+	}
+	if err := c.applyDebugEnvironment(); err != nil {
+		return c, err
+	}
+	if err := c.configureProvider(); err != nil {
+		return c, err
+	}
+	if !c.AllInOne {
+		if err := c.configureRemote(); err != nil {
+			return c, err
+		}
+	}
+	if c.BaseURL != "" {
+		if err := llm.ValidateURL(c.BaseURL); err != nil {
+			return c, fmt.Errorf("base-url: %w", err)
+		}
+	}
+	return c, nil
+}
+
+func (c *config) flagSet(stderr io.Writer) *flag.FlagSet {
 	flags := flag.NewFlagSet("commander", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.StringVar(&c.MCP.URL, "mcp-url", env("COMMANDER_MCP_URL", "http://localhost:4273/mcp"), "Commander MCP endpoint (COMMANDER_MCP_URL)")
@@ -74,64 +118,58 @@ func configuration(args []string, stderr io.Writer) (config, error) {
 		fmt.Fprintln(stderr, "commander setup [--json] describes and verifies the MCP connection for your coding agent.")
 		flags.PrintDefaults()
 	}
-	if err := flags.Parse(args); err != nil {
-		return c, err
+	return flags
+}
+
+func (c *config) checkAllInOneFlags() error {
+	if c.AllInOne && c.provided["mcp-url"] {
+		return errors.New("--all-in-one starts its own MCP; omit --mcp-url to use it")
 	}
-	if flags.NArg() != 0 {
-		return c, errors.New("unexpected positional arguments; run commander --help")
+	if c.AllInOne && c.provided["api-url"] {
+		return errors.New("--all-in-one starts its own API; omit --api-url to use it")
 	}
-	if c.Headless && !c.AllInOne {
-		return c, errors.New("--headless requires --all-in-one")
-	}
-	debugProvided := false
-	mcpProvided := false
-	apiProvided := false
-	c.provided = make(map[string]bool)
-	flags.Visit(func(f *flag.Flag) {
-		c.provided[f.Name] = true
-		if f.Name == "debug" {
-			debugProvided = true
-		}
-		if f.Name == "mcp-url" {
-			mcpProvided = true
-		}
-		if f.Name == "api-url" {
-			apiProvided = true
-		}
-	})
-	if c.AllInOne && mcpProvided {
-		return c, errors.New("--all-in-one starts its own MCP; omit --mcp-url to use it")
-	}
-	if c.AllInOne && apiProvided {
-		return c, errors.New("--all-in-one starts its own API; omit --api-url to use it")
-	}
+	return nil
+}
+
+func (c *config) applyTemporaryEnvironment() error {
 	if value := env("COMMANDER_TEMPORARY", ""); !c.provided["temporary"] && value != "" {
 		var err error
 		c.Temporary, err = strconv.ParseBool(value)
 		if err != nil {
-			return c, errors.New("COMMANDER_TEMPORARY must be a boolean (true or false)")
+			return errors.New("COMMANDER_TEMPORARY must be a boolean (true or false)")
 		}
 	}
-	if c.Headless {
-		return c, nil
-	}
+	return nil
+}
+
+func (c *config) configureAdminURL() error {
 	c.adminOverride = c.AdminURL
 	if !c.AllInOne && c.AdminURL == "" {
 		c.AdminURL = defaultAdminURL
 	}
 	if c.AdminURL != "" {
 		if err := validateAdminURL(c.AdminURL); err != nil {
-			return c, err
+			return err
 		}
 	}
 	c.AdminHint = "Set --admin-url or COMMANDER_ADMIN_URL to your Admin UI's browser address."
-	if value := env("COMMANDER_DEBUG", ""); !debugProvided && value != "" {
+	return nil
+}
+
+func (c *config) applyDebugEnvironment() error {
+	if value := env("COMMANDER_DEBUG", ""); !c.provided["debug"] && value != "" {
 		var err error
 		c.Debug, err = strconv.ParseBool(value)
 		if err != nil {
-			return c, errors.New("COMMANDER_DEBUG must be a boolean (true or false)")
+			return errors.New("COMMANDER_DEBUG must be a boolean (true or false)")
 		}
 	}
+	return nil
+}
+
+// configureProvider normalizes the provider and collects the first nonempty
+// key environment variable of every preset.
+func (c *config) configureProvider() error {
 	c.Provider = strings.ToLower(strings.TrimSpace(c.Provider))
 	known := c.Provider == ""
 	c.Keys = map[string]string{}
@@ -147,36 +185,34 @@ func configuration(args []string, stderr io.Writer) (config, error) {
 		}
 	}
 	if !known {
-		return c, errors.New("unknown provider; run commander --help")
+		return errors.New("unknown provider; run commander --help")
 	}
-	if !c.AllInOne {
-		username := env("COMMANDER_API_USERNAME", "commander")
-		if username == "" {
-			username = "commander"
-		}
-		c.API.Credentials = host.BasicCredentials{Username: username, Password: os.Getenv("COMMANDER_API_PASSWORD")}
-		if c.API.URL != "" {
-			if err := client.ValidateURL(c.API.URL); err != nil {
-				return c, fmt.Errorf("api-url: %w", err)
-			}
-		}
-		c.MCP.Credentials.Token = os.Getenv("COMMANDER_MCP_TOKEN")
-		if c.MCP.Credentials.Token != "" {
-			if err := c.MCP.Credentials.Validate(); err != nil {
-				return c, fmt.Errorf("COMMANDER_MCP_TOKEN: %w", err)
-			}
-		}
-		if err := llm.ValidateURL(c.MCP.URL); err != nil {
-			return c, fmt.Errorf("mcp-url: %w", err)
-		}
-	}
-	if c.BaseURL != "" {
-		if err := llm.ValidateURL(c.BaseURL); err != nil {
-			return c, fmt.Errorf("base-url: %w", err)
-		}
-	}
-	return c, nil
+	return nil
 }
+
+func (c *config) configureRemote() error {
+	username := env("COMMANDER_API_USERNAME", "commander")
+	if username == "" {
+		username = "commander"
+	}
+	c.API.Credentials = host.BasicCredentials{Username: username, Password: os.Getenv("COMMANDER_API_PASSWORD")}
+	if c.API.URL != "" {
+		if err := client.ValidateURL(c.API.URL); err != nil {
+			return fmt.Errorf("api-url: %w", err)
+		}
+	}
+	c.MCP.Credentials.Token = os.Getenv("COMMANDER_MCP_TOKEN")
+	if c.MCP.Credentials.Token != "" {
+		if err := c.MCP.Credentials.Validate(); err != nil {
+			return fmt.Errorf("COMMANDER_MCP_TOKEN: %w", err)
+		}
+	}
+	if err := llm.ValidateURL(c.MCP.URL); err != nil {
+		return fmt.Errorf("mcp-url: %w", err)
+	}
+	return nil
+}
+
 func env(name, fallback string) string {
 	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
 		return value

@@ -125,13 +125,7 @@ func (c *Client) request(ctx context.Context, method, path string, body any) (*h
 	if err != nil {
 		return nil, errors.New("could not construct model request")
 	}
-	request.Header.Set("Content-Type", "application/json")
-	if c.config.Provider == "anthropic" {
-		request.Header.Set("anthropic-version", "2023-06-01")
-		request.Header.Set("x-api-key", c.config.APIKey)
-	} else if c.config.APIKey != "" {
-		request.Header.Set("Authorization", "Bearer "+c.config.APIKey)
-	}
+	c.setHeaders(request)
 	response, err := c.http.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -140,31 +134,46 @@ func (c *Client) request(ctx context.Context, method, path string, body any) (*h
 		return nil, c.diagnosticError("model endpoint unavailable; check the URL and connection", []byte(err.Error()))
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		defer response.Body.Close()
-		const limit = 64 * 1024
-		detail, readErr := io.ReadAll(io.LimitReader(response.Body, limit+1))
-		// Never show a partial body: it may end halfway through a credential.
-		if readErr != nil {
-			detail = []byte("could not read provider error body")
-		} else if len(detail) > limit {
-			detail = []byte("provider error body exceeds 64 KiB")
-		}
-		authentication := c.authenticationFailure(response.StatusCode, detail)
-		hint := "check the endpoint and model name"
-		if authentication {
-			hint = "check your API key and model access"
-		} else if response.StatusCode == http.StatusTooManyRequests {
-			hint = "rate or quota limit reached; try again later"
-		}
-		summary := fmt.Sprintf("model API returned HTTP %d: %s", response.StatusCode, hint)
-		err := c.diagnosticError(summary, detail)
-		if c.config.Provider == "openai" && method == http.MethodPost && path == "/responses" && response.StatusCode == http.StatusTooManyRequests {
-			err = c.responseError(summary, detail, response.Header, true)
-		}
-		if authentication {
-			return nil, &AuthenticationError{Err: err}
-		}
-		return nil, err
+		return nil, c.statusError(method, path, response)
 	}
 	return response, nil
+}
+
+func (c *Client) setHeaders(request *http.Request) {
+	request.Header.Set("Content-Type", "application/json")
+	if c.config.Provider == "anthropic" {
+		request.Header.Set("anthropic-version", "2023-06-01")
+		request.Header.Set("x-api-key", c.config.APIKey)
+	} else if c.config.APIKey != "" {
+		request.Header.Set("Authorization", "Bearer "+c.config.APIKey)
+	}
+}
+
+// statusError consumes and closes a non-2xx response body.
+func (c *Client) statusError(method, path string, response *http.Response) error {
+	defer response.Body.Close()
+	const limit = 64 * 1024
+	detail, readErr := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	// Never show a partial body: it may end halfway through a credential.
+	if readErr != nil {
+		detail = []byte("could not read provider error body")
+	} else if len(detail) > limit {
+		detail = []byte("provider error body exceeds 64 KiB")
+	}
+	authentication := c.authenticationFailure(response.StatusCode, detail)
+	hint := "check the endpoint and model name"
+	if authentication {
+		hint = "check your API key and model access"
+	} else if response.StatusCode == http.StatusTooManyRequests {
+		hint = "rate or quota limit reached; try again later"
+	}
+	summary := fmt.Sprintf("model API returned HTTP %d: %s", response.StatusCode, hint)
+	err := c.diagnosticError(summary, detail)
+	if c.config.Provider == "openai" && method == http.MethodPost && path == "/responses" && response.StatusCode == http.StatusTooManyRequests {
+		err = c.responseError(summary, detail, response.Header, true)
+	}
+	if authentication {
+		return &AuthenticationError{Err: err}
+	}
+	return err
 }

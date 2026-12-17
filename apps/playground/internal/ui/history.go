@@ -33,88 +33,114 @@ type historyState struct {
 }
 
 func (m *Model) restoreHistory() []llm.Message {
-	if m.config.LoadHistory != nil {
-		saved, err := m.config.LoadHistory(m.config.MCP.URL)
-		if err != nil || (saved.Version != 0 && saved.Version != 1) {
-			m.history.failed = true
-			m.add("notice", "Saved chat history could not be loaded. It has been left unchanged.")
-			return nil
-		}
-		var entries []entry
-		for _, item := range saved.Entries {
-			if m.startupHistoryEntry(item) {
-				continue
-			}
-			switch item.Kind {
-			case "user", "assistant", "success", "error", "notice", "admin":
-			case "tool":
-				item.Kind = "error"
-				item.Text += " interrupted; inspect Commander state before retrying."
-			default:
-				continue
-			}
-			entries = append(entries, entry{kind: item.Kind, text: clean(item.Text), callID: item.CallID, dirty: true})
-		}
-		m.entries = append(entries, m.entries...)
-		m.history.messages = saved.Messages
-		if saved.Provider != m.provider.ID || saved.Model != m.settings.Model || saved.BaseURL != m.settings.BaseURL {
-			m.history.messages = chat.PortableHistory(m.history.messages)
-		}
-		if len(entries) != 0 || len(m.history.messages) != 0 {
-			m.addPrivate("notice", "Saved conversation restored. Use /watch <id> to resume operation review.")
-		}
-		m.refresh()
+	if m.config.LoadHistory != nil && !m.loadHistory() {
+		return nil
 	}
 	if m.config.SaveHistory != nil {
-		m.history.updates = make(chan History, 1)
-		m.history.errors = make(chan error, 1)
-		m.history.done = make(chan struct{})
-		updates, errors, done := m.history.updates, m.history.errors, m.history.done
-		save, endpoint := m.config.SaveHistory, m.config.MCP.URL
-		go func() {
-			defer close(done)
-			for snapshot := range updates {
-				if err := save(endpoint, snapshot); err != nil {
-					errors <- err
-					return
-				}
-			}
-		}()
+		m.startHistoryWriter()
 	}
 	return m.history.messages
 }
 
+// loadHistory restores saved entries and messages. It returns false when the
+// saved history is unreadable; persistence then stays disabled.
+func (m *Model) loadHistory() bool {
+	saved, err := m.config.LoadHistory(m.config.MCP.URL)
+	if err != nil || (saved.Version != 0 && saved.Version != 1) {
+		m.history.failed = true
+		m.add("notice", "Saved chat history could not be loaded. It has been left unchanged.")
+		return false
+	}
+	entries := m.restoredEntries(saved.Entries)
+	m.entries = append(entries, m.entries...)
+	m.history.messages = saved.Messages
+	if saved.Provider != m.provider.ID || saved.Model != m.settings.Model || saved.BaseURL != m.settings.BaseURL {
+		m.history.messages = chat.PortableHistory(m.history.messages)
+	}
+	if len(entries) != 0 || len(m.history.messages) != 0 {
+		m.addPrivate("notice", "Saved conversation restored. Use /watch <id> to resume operation review.")
+	}
+	m.refresh()
+	return true
+}
+
+func (m *Model) restoredEntries(saved []HistoryEntry) []entry {
+	var entries []entry
+	for _, item := range saved {
+		if m.startupHistoryEntry(item) {
+			continue
+		}
+		switch item.Kind {
+		case "user", "assistant", "success", "error", "notice", "admin":
+		case "tool":
+			item.Kind = "error"
+			item.Text += " interrupted; inspect Commander state before retrying."
+		default:
+			continue
+		}
+		entries = append(entries, entry{kind: item.Kind, text: clean(item.Text), callID: item.CallID, dirty: true})
+	}
+	return entries
+}
+
+func (m *Model) startHistoryWriter() {
+	m.history.updates = make(chan History, 1)
+	m.history.errors = make(chan error, 1)
+	m.history.done = make(chan struct{})
+	updates, errors, done := m.history.updates, m.history.errors, m.history.done
+	save, endpoint := m.config.SaveHistory, m.config.MCP.URL
+	go func() {
+		defer close(done)
+		for snapshot := range updates {
+			if err := save(endpoint, snapshot); err != nil {
+				errors <- err
+				return
+			}
+		}
+	}()
+}
+
+// startupHistoryEntry reports generated startup lines that are not restored.
 func (m *Model) startupHistoryEntry(item HistoryEntry) bool {
 	if item.CallID != "" {
 		return false
 	}
-	if item.Kind == "success" {
-		if strings.HasPrefix(item.Text, "Commander connected · ") || strings.HasPrefix(item.Text, "Commander ready · all-in-one · ") {
+	switch item.Kind {
+	case "success":
+		return startupSuccessText(item.Text)
+	case "notice":
+		return m.startupNoticeText(item.Text)
+	}
+	return false
+}
+
+func startupSuccessText(text string) bool {
+	if strings.HasPrefix(text, "Commander connected · ") || strings.HasPrefix(text, "Commander ready · all-in-one · ") {
+		return true
+	}
+	for _, provider := range llm.Presets() {
+		if strings.HasPrefix(text, provider.Name+" · ") {
 			return true
 		}
-		for _, provider := range llm.Presets() {
-			if strings.HasPrefix(item.Text, provider.Name+" · ") {
-				return true
-			}
-		}
 	}
-	if item.Kind != "notice" {
-		return false
-	}
-	if strings.HasPrefix(strings.TrimSpace(item.Text), "Try: Install the web agent, then review defos.ai") ||
-		strings.HasPrefix(strings.TrimSpace(item.Text), "Try: Build an agent for a task you want to automate.") ||
-		strings.HasPrefix(strings.TrimSpace(item.Text), "Try: Create a Hacker News digest.") ||
-		item.Text == "Saved conversation restored. Use /watch <id> to resume operation review." {
+	return false
+}
+
+func (m *Model) startupNoticeText(text string) bool {
+	if strings.HasPrefix(strings.TrimSpace(text), "Try: Install the web agent, then review defos.ai") ||
+		strings.HasPrefix(strings.TrimSpace(text), "Try: Build an agent for a task you want to automate.") ||
+		strings.HasPrefix(strings.TrimSpace(text), "Try: Create a Hacker News digest.") ||
+		text == "Saved conversation restored. Use /watch <id> to resume operation review." {
 		return true
 	}
 	for _, notice := range m.config.Notices {
-		if item.Text == clean(notice) {
+		if text == clean(notice) {
 			return true
 		}
 	}
 	for _, provider := range llm.Presets() {
 		for _, name := range provider.KeyEnv {
-			if item.Text == name+" saved for agents." || item.Text == name+" is already saved; existing value kept." {
+			if text == name+" saved for agents." || text == name+" is already saved; existing value kept." {
 				return true
 			}
 		}

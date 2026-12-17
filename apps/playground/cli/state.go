@@ -95,6 +95,16 @@ func (c *config) settingProvided(flag, environment string) bool {
 }
 
 func (c *config) applySettings(saved state.Settings) error {
+	if err := c.applyModelSettings(saved); err != nil {
+		return err
+	}
+	if c.AllInOne {
+		return nil
+	}
+	return c.applyRemoteSettings(saved.Remote)
+}
+
+func (c *config) applyModelSettings(saved state.Settings) error {
 	if !c.settingProvided("provider", "COMMANDER_LLM_PROVIDER") {
 		c.Provider = saved.Provider
 	}
@@ -118,18 +128,19 @@ func (c *config) applySettings(saved state.Settings) error {
 			return errors.New("saved model API URL is invalid; choose another --state-dir or run with --temporary")
 		}
 	}
-	if c.AllInOne {
-		return nil
-	}
-	c.savedRemote = saved.Remote.MCPURL != "" || saved.Remote.APIURL != ""
-	if !c.settingProvided("mcp-url", "COMMANDER_MCP_URL") && saved.Remote.MCPURL != "" {
-		c.MCP.URL = saved.Remote.MCPURL
+	return nil
+}
+
+func (c *config) applyRemoteSettings(remote state.ConnectionSettings) error {
+	c.savedRemote = remote.MCPURL != "" || remote.APIURL != ""
+	if !c.settingProvided("mcp-url", "COMMANDER_MCP_URL") && remote.MCPURL != "" {
+		c.MCP.URL = remote.MCPURL
 	}
 	if !c.settingProvided("api-url", "COMMANDER_API_URL") {
-		c.API.URL = saved.Remote.APIURL
+		c.API.URL = remote.APIURL
 	}
-	if c.API.URL == saved.Remote.APIURL && !c.settingProvided("", "COMMANDER_API_USERNAME") && saved.Remote.APIUsername != "" {
-		c.API.Credentials.Username = saved.Remote.APIUsername
+	if c.API.URL == remote.APIURL && !c.settingProvided("", "COMMANDER_API_USERNAME") && remote.APIUsername != "" {
+		c.API.Credentials.Username = remote.APIUsername
 	}
 	if err := llm.ValidateURL(c.MCP.URL); err != nil {
 		return errors.New("saved MCP URL is invalid; use --mcp-url to select an endpoint")

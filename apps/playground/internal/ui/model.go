@@ -160,19 +160,7 @@ func (m *Model) Close() error {
 }
 
 func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
-	if result, ok := message.(operatorAnswerResult); ok {
-		return m, m.operatorAnswerResult(result)
-	}
-	if cmd, handled := m.adminResult(message); handled {
-		return m, cmd
-	}
-	if cmd, handled := m.secretResult(message); handled {
-		return m, cmd
-	}
-	if result, ok := message.(transientResult); ok {
-		return m, m.transientResult(result)
-	}
-	if cmd, handled := m.setupResult(message); handled {
+	if cmd, handled := m.asyncResult(message); handled {
 		return m, cmd
 	}
 	if m.stage == stageChat && m.syncQuestion() {
@@ -189,121 +177,171 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.frame++
 		return m, tea.Batch(nextTick(), m.syncSecrets())
 	case tea.WindowSizeMsg:
-		m.width, m.height = max(24, msg.Width), max(12, msg.Height)
-		m.input.Width = max(12, m.width-8)
-		m.questions.input.Width = max(12, m.width-12)
-		m.refresh()
+		m.resize(msg)
 		return m, nil
 	case eventMessage:
-		if msg.closed {
-			return m, tea.Quit
-		}
-		if msg.event.Kind == "answer_request" {
-			return m, tea.Batch(waitEvent(m.engine), m.submitOperatorAnswer(msg.event))
-		}
-		m.receive(msg.event)
-		return m, tea.Batch(waitEvent(m.engine), m.syncSecrets())
+		return m, m.eventMessage(msg)
 	case tea.MouseMsg:
-		if m.secrets.open {
-			return m, nil
-		}
-		if msg.Action != tea.MouseActionPress {
-			return m, nil
-		}
-		var direction tea.KeyType
-		switch msg.Button {
-		case tea.MouseButtonWheelUp:
-			direction = tea.KeyUp
-		case tea.MouseButtonWheelDown:
-			direction = tea.KeyDown
-		default:
-			return m, nil
-		}
-		if m.selecting() {
-			m.navigate(tea.KeyMsg{Type: direction})
-		} else if m.stage == stageChat {
-			var cmd tea.Cmd
-			m.viewport, cmd = m.viewport.Update(msg)
-			return m, cmd
-		}
-		return m, nil
+		return m, m.mouse(msg)
 	case tea.KeyMsg:
-		if m.secrets.open {
-			return m, m.secretKey(msg)
-		}
-		if m.questionKey(msg) {
-			m.refresh()
-			return m, nil
-		}
-		if m.selecting() && m.navigate(msg) {
-			return m, nil
-		}
-		switch msg.String() {
-		case "ctrl+d":
-			return m, tea.Quit
-		case "ctrl+c":
-			if m.admin.running {
-				m.admin.cancel()
-				return m, nil
-			}
-			if m.stage != stageChat {
-				return m, tea.Quit
-			}
-			m.input.Reset()
-			if m.engine != nil {
-				_ = m.engine.Send("/stop")
-			}
-			return m, nil
-		case "enter":
-			value := strings.TrimSpace(m.input.Value())
-			if fields := strings.Fields(value); len(fields) > 0 && fields[0] == "/secrets" {
-				m.input.Reset()
-				if len(fields) != 1 || m.stage != stageChat {
-					m.add("notice", "Use /secrets after connecting to Commander.")
-					return m, nil
-				}
-				return m, m.openSecrets(true)
-			}
-			if value == "/exit" {
-				return m, tea.Quit
-			}
-			if cmd, handled := m.adminCommand(value); handled {
-				return m, cmd
-			}
-			if m.localCommand(value) {
-				return m, nil
-			}
-			if m.stage != stageChat {
-				return m, m.setupInput(value)
-			}
-			m.input.Reset()
-			if value != "" {
-				m.add("user", value)
-				if err := m.engine.Send(value); err != nil {
-					m.add("error", err.Error())
-				}
-			}
-			return m, nil
-		case "up", "down", "pgup", "pgdown", "ctrl+u":
-			// With native terminal selection, wheel/trackpad scrolling arrives
-			// as Up/Down too. Selectors and focused forms handle these first.
-			var cmd tea.Cmd
-			m.viewport, cmd = m.viewport.Update(msg)
+		if cmd, handled := m.key(msg); handled {
 			return m, cmd
 		}
 	}
+	return m, m.updateInput(message)
+}
+
+// asyncResult routes results of commands started by the model, in priority order.
+func (m *Model) asyncResult(message tea.Msg) (tea.Cmd, bool) {
+	if result, ok := message.(operatorAnswerResult); ok {
+		return m.operatorAnswerResult(result), true
+	}
+	if cmd, handled := m.adminResult(message); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.secretResult(message); handled {
+		return cmd, true
+	}
+	if result, ok := message.(transientResult); ok {
+		return m.transientResult(result), true
+	}
+	return m.setupResult(message)
+}
+
+func (m *Model) resize(msg tea.WindowSizeMsg) {
+	m.width, m.height = max(24, msg.Width), max(12, msg.Height)
+	m.input.Width = max(12, m.width-8)
+	m.questions.input.Width = max(12, m.width-12)
+	m.refresh()
+}
+
+func (m *Model) eventMessage(msg eventMessage) tea.Cmd {
+	if msg.closed {
+		return tea.Quit
+	}
+	if msg.event.Kind == "answer_request" {
+		return tea.Batch(waitEvent(m.engine), m.submitOperatorAnswer(msg.event))
+	}
+	m.receive(msg.event)
+	return tea.Batch(waitEvent(m.engine), m.syncSecrets())
+}
+
+func (m *Model) mouse(msg tea.MouseMsg) tea.Cmd {
+	if m.secrets.open {
+		return nil
+	}
+	if msg.Action != tea.MouseActionPress {
+		return nil
+	}
+	var direction tea.KeyType
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		direction = tea.KeyUp
+	case tea.MouseButtonWheelDown:
+		direction = tea.KeyDown
+	default:
+		return nil
+	}
+	if m.selecting() {
+		m.navigate(tea.KeyMsg{Type: direction})
+	} else if m.stage == stageChat {
+		var cmd tea.Cmd
+		m.viewport, cmd = m.viewport.Update(msg)
+		return cmd
+	}
+	return nil
+}
+
+// key handles keys owned by panels, selectors and chat shortcuts. Unhandled
+// keys continue to the focused text input.
+func (m *Model) key(msg tea.KeyMsg) (tea.Cmd, bool) {
+	if m.secrets.open {
+		return m.secretKey(msg), true
+	}
+	if m.questionKey(msg) {
+		m.refresh()
+		return nil, true
+	}
+	if m.selecting() && m.navigate(msg) {
+		return nil, true
+	}
+	switch msg.String() {
+	case "ctrl+d":
+		return tea.Quit, true
+	case "ctrl+c":
+		return m.interrupt(), true
+	case "enter":
+		return m.enter(), true
+	case "up", "down", "pgup", "pgdown", "ctrl+u":
+		// With native terminal selection, wheel/trackpad scrolling arrives
+		// as Up/Down too. Selectors and focused forms handle these first.
+		var cmd tea.Cmd
+		m.viewport, cmd = m.viewport.Update(msg)
+		return cmd, true
+	}
+	return nil, false
+}
+
+func (m *Model) interrupt() tea.Cmd {
+	if m.admin.running {
+		m.admin.cancel()
+		return nil
+	}
+	if m.stage != stageChat {
+		return tea.Quit
+	}
+	m.input.Reset()
+	if m.engine != nil {
+		_ = m.engine.Send("/stop")
+	}
+	return nil
+}
+
+func (m *Model) enter() tea.Cmd {
+	value := strings.TrimSpace(m.input.Value())
+	if fields := strings.Fields(value); len(fields) > 0 && fields[0] == "/secrets" {
+		m.input.Reset()
+		if len(fields) != 1 || m.stage != stageChat {
+			m.add("notice", "Use /secrets after connecting to Commander.")
+			return nil
+		}
+		return m.openSecrets(true)
+	}
+	if value == "/exit" {
+		return tea.Quit
+	}
+	if cmd, handled := m.adminCommand(value); handled {
+		return cmd
+	}
+	if m.localCommand(value) {
+		return nil
+	}
+	if m.stage != stageChat {
+		return m.setupInput(value)
+	}
+	m.input.Reset()
+	if value != "" {
+		m.add("user", value)
+		if err := m.engine.Send(value); err != nil {
+			m.add("error", err.Error())
+		}
+	}
+	return nil
+}
+
+func (m *Model) updateInput(message tea.Msg) tea.Cmd {
 	var cmd tea.Cmd
 	if m.secrets.open {
 		// Secret-owned asynchronous input is routed by secretResult. A pending
 		// chat clipboard read must not populate a newly opened secret field.
-		return m, nil
+		return nil
 	}
 	if m.questions.focused && m.questions.editing {
 		m.questions.input, cmd = m.questions.input.Update(message)
-		return m, cmd
+		return cmd
 	}
 	m.input, cmd = m.input.Update(message)
-	return m, cmd
+	return cmd
 }
 
 func waitEvent(engine *chat.Engine) tea.Cmd {
@@ -317,6 +355,36 @@ func (m *Model) receive(event chat.Event) {
 		return
 	}
 	defer m.queueHistory()
+	if m.receiveActivity(event) {
+		return
+	}
+	switch event.Kind {
+	case "tool":
+		m.activity = "Running " + event.Text
+		m.addEntry(event.Kind, event.Text, event.CallID)
+	case "success", "error":
+		if !m.finishTool(event) {
+			m.addEntry(event.Kind, event.Text, event.CallID)
+		}
+	case "delta":
+		m.appendDelta(event.Text)
+	case "operation":
+		m.receiveOperation(event)
+	case "question":
+		// Pending questions are rendered from current operation snapshots.
+	case "answer_start":
+		if current := m.questions.current; current != nil && current.key == (questionKey{event.OperationID, event.QuestionID}) {
+			m.questions.submitting = true
+		}
+	case "answer_end":
+		m.answerEnded(event)
+	default:
+		m.add(event.Kind, event.Text)
+	}
+}
+
+// receiveActivity applies busy, control and response state events.
+func (m *Model) receiveActivity(event chat.Event) bool {
 	switch event.Kind {
 	case "control_start":
 		m.controls++
@@ -333,60 +401,55 @@ func (m *Model) receive(event chat.Event) {
 		m.activity = ""
 		m.streamIndex = -1
 		m.refresh()
-	case "tool":
-		m.activity = "Running " + event.Text
-		m.addEntry(event.Kind, event.Text, event.CallID)
-	case "success", "error":
-		if !m.finishTool(event) {
-			m.addEntry(event.Kind, event.Text, event.CallID)
-		}
 	case "response":
 		m.streamIndex = -1
 		m.activity = "Thinking"
 		m.refresh()
 	case "response_end":
 		m.streamIndex = -1
-	case "delta":
-		if m.streamIndex < 0 {
-			m.add("assistant", "")
-			m.streamIndex = len(m.entries) - 1
-		}
-		m.entries[m.streamIndex].text += event.Text
-		m.entries[m.streamIndex].dirty = true
-		m.refresh()
-	case "operation":
-		if event.Operation != nil {
-			previous, exists := m.operations[event.ID]
-			if !exists || !event.Operation.UpdatedAt.Before(previous.UpdatedAt) {
-				m.operations[event.ID] = *event.Operation
-				m.syncQuestion()
-				m.refresh()
-			}
-		}
-	case "question":
-		// Pending questions are rendered from current operation snapshots.
-	case "answer_start":
-		if current := m.questions.current; current != nil && current.key == (questionKey{event.OperationID, event.QuestionID}) {
-			m.questions.submitting = true
-		}
-	case "answer_end":
-		key := questionKey{event.OperationID, event.QuestionID}
-		if event.Text == "" {
-			if event.Answer != "" && !m.questions.answered[key] {
-				m.add("user", "Operator answer: "+event.Answer)
-			}
-			m.questions.answered[key] = true
-			m.syncQuestion()
-		} else if current := m.questions.current; current != nil && current.key == key {
-			m.questions.submitting = false
-			m.questions.error = event.Text
-		} else {
-			m.add("error", "Answer failed: "+event.Text)
-		}
-		m.refresh()
 	default:
-		m.add(event.Kind, event.Text)
+		return false
 	}
+	return true
+}
+
+func (m *Model) appendDelta(text string) {
+	if m.streamIndex < 0 {
+		m.add("assistant", "")
+		m.streamIndex = len(m.entries) - 1
+	}
+	m.entries[m.streamIndex].text += text
+	m.entries[m.streamIndex].dirty = true
+	m.refresh()
+}
+
+func (m *Model) receiveOperation(event chat.Event) {
+	if event.Operation == nil {
+		return
+	}
+	previous, exists := m.operations[event.ID]
+	if !exists || !event.Operation.UpdatedAt.Before(previous.UpdatedAt) {
+		m.operations[event.ID] = *event.Operation
+		m.syncQuestion()
+		m.refresh()
+	}
+}
+
+func (m *Model) answerEnded(event chat.Event) {
+	key := questionKey{event.OperationID, event.QuestionID}
+	if event.Text == "" {
+		if event.Answer != "" && !m.questions.answered[key] {
+			m.add("user", "Operator answer: "+event.Answer)
+		}
+		m.questions.answered[key] = true
+		m.syncQuestion()
+	} else if current := m.questions.current; current != nil && current.key == key {
+		m.questions.submitting = false
+		m.questions.error = event.Text
+	} else {
+		m.add("error", "Answer failed: "+event.Text)
+	}
+	m.refresh()
 }
 
 func (m *Model) finishTool(event chat.Event) bool {

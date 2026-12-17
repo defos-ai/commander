@@ -29,18 +29,9 @@ func runSecrets(ctx context.Context, configuration config, stdin io.Reader, stdo
 		return secretHelp(stdout)
 	}
 	command := args[0]
-	if !validSecretArguments(command, args, configuration) {
-		return &UsageError{cause: errors.New("invalid secret command or arguments; run commander-admin secrets --help")}
-	}
-	var key secrets.Key
-	if command == "set" || command == "delete" {
-		key.Name = args[1]
-		if err := key.Validate(); err != nil {
-			return &UsageError{cause: err}
-		}
-	}
-	if command == "requests" && len(args) == 2 && !id.ValidType(args[1]) {
-		return &UsageError{cause: errors.New("invalid agent type")}
+	key, err := secretCommandKey(command, args, configuration)
+	if err != nil {
+		return err
 	}
 	api, err := client.New(configuration.connection)
 	if err != nil {
@@ -49,68 +40,103 @@ func runSecrets(ctx context.Context, configuration config, stdin io.Reader, stdo
 	defer api.Close()
 	switch command {
 	case "list":
-		items, err := adminsecrets.List(ctx, api)
-		if err != nil {
-			return err
-		}
-		if configuration.json {
-			return writeJSON(stdout, struct {
-				Items []adminsecrets.Metadata `json:"items"`
-			}{items})
-		}
-		for _, item := range items {
-			if _, err := fmt.Fprintf(stdout, "%s · %s · v%d\n", item.Name, item.Status, item.Version); err != nil {
-				return err
-			}
-		}
-		if len(items) == 0 {
-			_, err = fmt.Fprintln(stdout, "No saved secrets.")
-		}
-		return err
+		return listSecrets(ctx, api, configuration.json, stdout)
 	case "requests":
 		agentType := ""
 		if len(args) == 2 {
 			agentType = args[1]
 		}
-		items, err := adminsecrets.Requests(ctx, api, agentType)
-		if err != nil {
-			return err
-		}
-		if configuration.json {
-			return writeJSON(stdout, struct {
-				Items []adminsecrets.Request `json:"items"`
-			}{items})
-		}
-		for _, item := range items {
-			if _, err := fmt.Fprintf(stdout, "%s · %s · %s\n", item.AgentType, item.Name, item.Status); err != nil {
-				return err
-			}
-		}
-		if len(items) == 0 {
-			_, err = fmt.Fprintln(stdout, "No pending secret requests.")
-		}
-		return err
+		return listSecretRequests(ctx, api, agentType, configuration.json, stdout)
 	}
 	metadata, err := adminsecrets.Get(ctx, api, key)
 	if err != nil {
 		return err
 	}
 	if command == "delete" {
-		if metadata == nil {
-			return errors.New("secret not found")
+		return deleteSecret(ctx, api, key, metadata, configuration.json, stdout)
+	}
+	return saveSecret(ctx, api, key, metadata, configuration.json, stdin, stdout, stderr)
+}
+
+// secretCommandKey validates arguments before any API connection and returns
+// the key named by set and delete.
+func secretCommandKey(command string, args []string, configuration config) (secrets.Key, error) {
+	var key secrets.Key
+	if !validSecretArguments(command, args, configuration) {
+		return key, &UsageError{cause: errors.New("invalid secret command or arguments; run commander-admin secrets --help")}
+	}
+	if command == "set" || command == "delete" {
+		key.Name = args[1]
+		if err := key.Validate(); err != nil {
+			return key, &UsageError{cause: err}
 		}
-		if err := adminsecrets.Delete(ctx, api, key, *metadata); err != nil {
-			return err
-		}
-		if configuration.json {
-			return writeJSON(stdout, struct {
-				Name    string `json:"name"`
-				Deleted bool   `json:"deleted"`
-			}{key.Name, true})
-		}
-		_, err := fmt.Fprintf(stdout, "Deleted %s.\n", key.Name)
+	}
+	if command == "requests" && len(args) == 2 && !id.ValidType(args[1]) {
+		return key, &UsageError{cause: errors.New("invalid agent type")}
+	}
+	return key, nil
+}
+
+func listSecrets(ctx context.Context, api *client.Client, asJSON bool, stdout io.Writer) error {
+	items, err := adminsecrets.List(ctx, api)
+	if err != nil {
 		return err
 	}
+	if asJSON {
+		return writeJSON(stdout, struct {
+			Items []adminsecrets.Metadata `json:"items"`
+		}{items})
+	}
+	for _, item := range items {
+		if _, err := fmt.Fprintf(stdout, "%s · %s · v%d\n", item.Name, item.Status, item.Version); err != nil {
+			return err
+		}
+	}
+	if len(items) == 0 {
+		_, err = fmt.Fprintln(stdout, "No saved secrets.")
+	}
+	return err
+}
+
+func listSecretRequests(ctx context.Context, api *client.Client, agentType string, asJSON bool, stdout io.Writer) error {
+	items, err := adminsecrets.Requests(ctx, api, agentType)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return writeJSON(stdout, struct {
+			Items []adminsecrets.Request `json:"items"`
+		}{items})
+	}
+	for _, item := range items {
+		if _, err := fmt.Fprintf(stdout, "%s · %s · %s\n", item.AgentType, item.Name, item.Status); err != nil {
+			return err
+		}
+	}
+	if len(items) == 0 {
+		_, err = fmt.Fprintln(stdout, "No pending secret requests.")
+	}
+	return err
+}
+
+func deleteSecret(ctx context.Context, api *client.Client, key secrets.Key, metadata *adminsecrets.Metadata, asJSON bool, stdout io.Writer) error {
+	if metadata == nil {
+		return errors.New("secret not found")
+	}
+	if err := adminsecrets.Delete(ctx, api, key, *metadata); err != nil {
+		return err
+	}
+	if asJSON {
+		return writeJSON(stdout, struct {
+			Name    string `json:"name"`
+			Deleted bool   `json:"deleted"`
+		}{key.Name, true})
+	}
+	_, err := fmt.Fprintf(stdout, "Deleted %s.\n", key.Name)
+	return err
+}
+
+func saveSecret(ctx context.Context, api *client.Client, key secrets.Key, metadata *adminsecrets.Metadata, asJSON bool, stdin io.Reader, stdout, stderr io.Writer) error {
 	if stdin == nil {
 		return &UsageError{cause: &SecretInputRequired{Key: key}}
 	}
@@ -123,7 +149,7 @@ func runSecrets(ctx context.Context, configuration config, stdin io.Reader, stdo
 	if err != nil {
 		return err
 	}
-	if configuration.json {
+	if asJSON {
 		return writeJSON(stdout, saved)
 	}
 	_, err = fmt.Fprintf(stdout, "Saved %s · v%d. Waiting for agent readiness.\n", saved.Name, saved.Version)

@@ -68,33 +68,13 @@ func parseConfig(args []string, stderr io.Writer, credentials *host.BearerCreden
 	default:
 		return config{}, errors.New("runtime must be native, docker or docker-compose (MCP_RUNTIME)")
 	}
-	result.listenAddress = host.Value(result.listenAddress, provided["listen-address"], "MCP_LISTEN_ADDRESS", "")
-	if result.listenAddress == "" && !provided["listen-address"] {
-		result.listenAddress = "127.0.0.1:4273"
-		if port, present := os.LookupEnv("PORT"); present {
-			portNumber, err := strconv.Atoi(port)
-			if err != nil || portNumber < 1 || portNumber > 65535 || strings.ContainsFunc(port, func(r rune) bool { return r < '0' || r > '9' }) {
-				return config{}, errors.New("PORT must be an integer between 1 and 65535")
-			}
-			result.listenAddress = net.JoinHostPort("0.0.0.0", port)
-		}
+	result.listenAddress, err = resolveListenAddress(result.listenAddress, provided["listen-address"])
+	if err != nil {
+		return config{}, err
 	}
-
-	hostname, port, err := net.SplitHostPort(result.listenAddress)
-	if err != nil || strings.TrimSpace(hostname) != hostname {
-		return config{}, errors.New("listen-address must be a host:port address")
-	}
-	portNumber, err := strconv.Atoi(port)
-	if err != nil || portNumber < 0 || portNumber > 65535 {
-		return config{}, errors.New("listen-address port must be between 0 and 65535")
-	}
-	allowedHosts = host.Value(allowedHosts, provided["allowed-hosts"], "MCP_ALLOWED_HOSTS", "localhost,127.0.0.1,::1")
-	for _, host := range strings.Split(allowedHosts, ",") {
-		host = normalizeHost(strings.TrimSpace(host))
-		if !validHostname(host) {
-			return config{}, errors.New("allowed-hosts must contain hostnames or IPs without ports, URLs, or wildcards")
-		}
-		result.allowedHosts = append(result.allowedHosts, host)
+	result.allowedHosts, err = parseAllowedHosts(host.Value(allowedHosts, provided["allowed-hosts"], "MCP_ALLOWED_HOSTS", "localhost,127.0.0.1,::1"))
+	if err != nil {
+		return config{}, err
 	}
 	result.logLevel = host.Value(result.logLevel, provided["log-level"], "LOG_LEVEL", "info")
 	result.logFormat = host.Value(result.logFormat, provided["log-format"], "LOG_FORMAT", "json")
@@ -102,4 +82,41 @@ func parseConfig(args []string, stderr io.Writer, credentials *host.BearerCreden
 		return config{}, err
 	}
 	return result, nil
+}
+
+// resolveListenAddress applies MCP_LISTEN_ADDRESS, then PORT, then the local
+// default; an explicitly empty flag skips both fallbacks and fails validation.
+func resolveListenAddress(flagValue string, provided bool) (string, error) {
+	address := host.Value(flagValue, provided, "MCP_LISTEN_ADDRESS", "")
+	if address == "" && !provided {
+		address = "127.0.0.1:4273"
+		if port, present := os.LookupEnv("PORT"); present {
+			portNumber, err := strconv.Atoi(port)
+			if err != nil || portNumber < 1 || portNumber > 65535 || strings.ContainsFunc(port, func(r rune) bool { return r < '0' || r > '9' }) {
+				return "", errors.New("PORT must be an integer between 1 and 65535")
+			}
+			address = net.JoinHostPort("0.0.0.0", port)
+		}
+	}
+	hostname, port, err := net.SplitHostPort(address)
+	if err != nil || strings.TrimSpace(hostname) != hostname {
+		return "", errors.New("listen-address must be a host:port address")
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 0 || portNumber > 65535 {
+		return "", errors.New("listen-address port must be between 0 and 65535")
+	}
+	return address, nil
+}
+
+func parseAllowedHosts(value string) ([]string, error) {
+	var allowedHosts []string
+	for _, host := range strings.Split(value, ",") {
+		host = normalizeHost(strings.TrimSpace(host))
+		if !validHostname(host) {
+			return nil, errors.New("allowed-hosts must contain hostnames or IPs without ports, URLs, or wildcards")
+		}
+		allowedHosts = append(allowedHosts, host)
+	}
+	return allowedHosts, nil
 }

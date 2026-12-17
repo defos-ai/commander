@@ -47,32 +47,51 @@ func (m *Model) adminCommand(value string) (tea.Cmd, bool) {
 		return nil, true
 	}
 	if len(args) == 0 {
-		if m.config.AdminURL != "" {
-			m.add("admin", "Admin:")
-		} else if m.config.AdminHint != "" {
-			m.add("notice", m.config.AdminHint)
-		} else {
-			m.add("notice", "Start Admin with /admin serve.")
-		}
+		m.showAdmin()
 		return nil, true
 	}
-	if args[0] != "help" && args[0] != "missions" && args[0] != "secrets" && args[0] != "sessions" && args[0] != "serve" && !strings.HasPrefix(args[0], "-") {
+	if !adminSubcommand(args[0]) {
 		m.add("notice", "Usage: /admin [help|serve|missions|secrets|sessions]")
 		return nil, true
 	}
-	// The session has one API connection. Never pair its retained password with
-	// another destination supplied as a per-command flag.
+	if adminConnectionOverride(args) {
+		m.add("notice", "Use Playground's --api-url or its local API login form to configure the connection.")
+		return nil, true
+	}
+	return m.runAdmin(args), true
+}
+
+func (m *Model) showAdmin() {
+	if m.config.AdminURL != "" {
+		m.add("admin", "Admin:")
+	} else if m.config.AdminHint != "" {
+		m.add("notice", m.config.AdminHint)
+	} else {
+		m.add("notice", "Start Admin with /admin serve.")
+	}
+}
+
+func adminSubcommand(name string) bool {
+	switch name {
+	case "help", "missions", "secrets", "sessions", "serve":
+		return true
+	}
+	return strings.HasPrefix(name, "-")
+}
+
+// The session has one API connection. Never pair its retained password with
+// another destination supplied as a per-command flag.
+func adminConnectionOverride(args []string) bool {
 	for _, argument := range args {
 		if argument == "--" {
 			break
 		}
 		name, _, _ := strings.Cut(strings.TrimLeft(argument, "-"), "=")
 		if strings.HasPrefix(argument, "-") && (name == "api-url" || name == "api-username" || name == "api-password") {
-			m.add("notice", "Use Playground's --api-url or its local API login form to configure the connection.")
-			return nil, true
+			return true
 		}
 	}
-	return m.runAdmin(args), true
+	return false
 }
 
 func (m *Model) runAdmin(args []string) tea.Cmd {
@@ -169,14 +188,11 @@ func adminArguments(value string) ([]string, error) {
 	runes := []rune(value)
 	for i := 0; i < len(runes); i++ {
 		char := runes[i]
-		if char == '\\' && quote != '\'' && i+1 < len(runes) {
-			next := runes[i+1]
-			if next == '"' || quote == 0 && (next == '\'' || unicode.IsSpace(next)) {
-				token.WriteRune(next)
-				i++
-				started = true
-				continue
-			}
+		if next, escaped := adminEscape(runes, i, quote); escaped {
+			token.WriteRune(next)
+			i++
+			started = true
+			continue
 		}
 		if quote != 0 {
 			if char == quote {
@@ -204,4 +220,14 @@ func adminArguments(value string) ([]string, error) {
 		args = append(args, token.String())
 	}
 	return args, nil
+}
+
+// adminEscape returns the character a backslash at runes[i] escapes. Single
+// quotes keep backslashes literal; unquoted text also escapes quotes and spaces.
+func adminEscape(runes []rune, i int, quote rune) (rune, bool) {
+	if runes[i] != '\\' || quote == '\'' || i+1 >= len(runes) {
+		return 0, false
+	}
+	next := runes[i+1]
+	return next, next == '"' || quote == 0 && (next == '\'' || unicode.IsSpace(next))
 }

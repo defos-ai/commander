@@ -300,44 +300,59 @@ func (m *Model) sendTransientSecret() tea.Cmd {
 func (m *Model) transientResult(result transientResult) tea.Cmd {
 	state := &m.transient
 	if result.work == state.discovery {
-		state.discovery = nil
-		if result.work.connection != m.config.API || m.stage != stageChat {
-			return nil
-		}
-		if result.err != nil {
-			if (result.kind == "" || errors.Is(result.err, client.ErrAuthentication)) && !m.secrets.open {
-				m.config.API.Credentials.Password = ""
-				state.loginDismissed = true
-				return m.connectAdminAPI("API login is needed to check secret requests.", func() tea.Cmd { return m.discoverSecrets(true) })
-			}
-			if state.scanManual {
-				m.add("notice", "Could not check secret requests. Check the API connection and use /secrets to try again.")
-			}
-			return nil
-		}
-		state.requests, state.reusable = result.requests, result.reusable
-		sort.Slice(state.requests, func(i, j int) bool { return state.requests[i].RequestedAt.Before(state.requests[j].RequestedAt) })
-		if !m.secrets.open {
-			return m.openSecrets(false)
-		}
-		return nil
+		return m.discoveryResult(result)
 	}
 	if result.work != state.detail || !m.secrets.open || state.current == nil || result.work.connection != m.config.API || result.err == nil && result.requestID != state.current.ID {
 		return nil
 	}
 	state.detail = nil
 	if result.kind == "submission" {
-		key := transientKey{result.work.connection, result.requestID}
-		attempt := state.attempted[key]
-		attempt.accepted = result.err == nil
-		state.attempted[key] = attempt
-		message := "Awaiting receipt. Checking whether the agent received the value."
-		if result.err != nil {
-			message = "Submission outcome is uncertain. Checking status; the value will not be resent."
-		}
-		m.finishSecrets(message)
-		return m.readTransientSecret()
+		return m.submissionResult(result)
 	}
+	return m.detailResult(result)
+}
+
+func (m *Model) discoveryResult(result transientResult) tea.Cmd {
+	state := &m.transient
+	state.discovery = nil
+	if result.work.connection != m.config.API || m.stage != stageChat {
+		return nil
+	}
+	if result.err != nil {
+		if (result.kind == "" || errors.Is(result.err, client.ErrAuthentication)) && !m.secrets.open {
+			m.config.API.Credentials.Password = ""
+			state.loginDismissed = true
+			return m.connectAdminAPI("API login is needed to check secret requests.", func() tea.Cmd { return m.discoverSecrets(true) })
+		}
+		if state.scanManual {
+			m.add("notice", "Could not check secret requests. Check the API connection and use /secrets to try again.")
+		}
+		return nil
+	}
+	state.requests, state.reusable = result.requests, result.reusable
+	sort.Slice(state.requests, func(i, j int) bool { return state.requests[i].RequestedAt.Before(state.requests[j].RequestedAt) })
+	if !m.secrets.open {
+		return m.openSecrets(false)
+	}
+	return nil
+}
+
+func (m *Model) submissionResult(result transientResult) tea.Cmd {
+	state := &m.transient
+	key := transientKey{result.work.connection, result.requestID}
+	attempt := state.attempted[key]
+	attempt.accepted = result.err == nil
+	state.attempted[key] = attempt
+	message := "Awaiting receipt. Checking whether the agent received the value."
+	if result.err != nil {
+		message = "Submission outcome is uncertain. Checking status; the value will not be resent."
+	}
+	m.finishSecrets(message)
+	return m.readTransientSecret()
+}
+
+func (m *Model) detailResult(result transientResult) tea.Cmd {
+	state := &m.transient
 	if result.err != nil || result.request == nil || !sameTransientRequest(*state.current, *result.request) {
 		m.finishSecrets("Could not verify this request. Use R to check status or open Admin Secrets. No value will be resent.")
 		return nil
@@ -346,13 +361,7 @@ func (m *Model) transientResult(result transientResult) tea.Cmd {
 	request := result.request
 	if request.Status != "pending" || !time.Now().Before(request.ExpiresAt) {
 		state.monitor = false
-		message := "This one-time request is closed."
-		if request.Status == "fulfilled" {
-			message = "Received by agent. This does not confirm that a website accepted it."
-		} else if request.Status == "expired" || !time.Now().Before(request.ExpiresAt) {
-			message = "This one-time request expired. Let the agent decide whether another value is needed."
-		}
-		m.finishSecrets(message)
+		m.finishSecrets(closedTransientMessage(request))
 		return nil
 	}
 	if !m.matchesTransient(*request, false) {
@@ -377,6 +386,16 @@ func (m *Model) transientResult(result transientResult) tea.Cmd {
 		return m.secretInputCommand(textinput.Blink)
 	}
 	return nil
+}
+
+func closedTransientMessage(request *adminsecrets.TransientRequest) string {
+	if request.Status == "fulfilled" {
+		return "Received by agent. This does not confirm that a website accepted it."
+	}
+	if request.Status == "expired" || !time.Now().Before(request.ExpiresAt) {
+		return "This one-time request expired. Let the agent decide whether another value is needed."
+	}
+	return "This one-time request is closed."
 }
 
 func sameTransientRequest(a, b adminsecrets.TransientRequest) bool {

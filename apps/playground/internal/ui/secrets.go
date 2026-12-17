@@ -130,25 +130,30 @@ func (m *Model) syncSecrets() tea.Cmd {
 		}
 	}
 	if m.secrets.open {
-		if m.secrets.manual || m.secrets.stage == secretFinished || m.secrets.stage == secretSaving {
-			return nil
-		}
-		current := make(map[secrets.Key]bool)
-		for requirement := range pending {
-			current[requirement.key] = true
-		}
-		for _, key := range m.secrets.keys {
-			if !current[key] {
-				m.finishSecrets("Secret requirements changed. Use /secrets to check again.")
-				if len(current) == 0 {
-					m.secrets.message = "These secrets are no longer required."
-				}
-				break
-			}
-		}
+		m.checkSecretRequirements(pending)
 		return nil
 	}
 	return m.openSecrets(false)
+}
+
+// checkSecretRequirements closes an automatic form whose keys are no longer pending.
+func (m *Model) checkSecretRequirements(pending map[secretRequirement]bool) {
+	if m.secrets.manual || m.secrets.stage == secretFinished || m.secrets.stage == secretSaving {
+		return
+	}
+	current := make(map[secrets.Key]bool)
+	for requirement := range pending {
+		current[requirement.key] = true
+	}
+	for _, key := range m.secrets.keys {
+		if !current[key] {
+			m.finishSecrets("Secret requirements changed. Use /secrets to check again.")
+			if len(current) == 0 {
+				m.secrets.message = "These secrets are no longer required."
+			}
+			break
+		}
+	}
 }
 
 func (m *Model) openSecrets(manual bool) tea.Cmd {
@@ -319,21 +324,7 @@ func (m *Model) loadSecrets() tea.Cmd {
 
 func (m *Model) secretResult(message tea.Msg) (tea.Cmd, bool) {
 	if result, ok := message.(secretInputResult); ok {
-		panel := &m.secrets
-		if !panel.open || result.generation != panel.generation || result.epoch != panel.inputEpoch || result.field != panel.focused || result.field >= len(panel.fields) {
-			return nil, true
-		}
-		if commands, ok := result.message.(tea.BatchMsg); ok {
-			wrapped := make([]tea.Cmd, len(commands))
-			for i, command := range commands {
-				wrapped[i] = result.wrap(command)
-			}
-			return tea.Batch(wrapped...), true
-		}
-		field := &panel.fields[result.field]
-		var command tea.Cmd
-		field.input, command = field.input.Update(result.message)
-		return result.wrap(command), true
+		return m.routeSecretInput(result), true
 	}
 	result, ok := message.(secretResult)
 	if !ok {
@@ -344,20 +335,7 @@ func (m *Model) secretResult(message tea.Msg) (tea.Cmd, bool) {
 		return nil, true
 	}
 	if result.write {
-		text := "Secrets saved. Waiting for the agent."
-		if panel.manual {
-			text = "Secret saved."
-		}
-		if result.err != nil {
-			text = result.err.Error() + ". Reopen /secrets to check before trying again."
-			if panel.manual {
-				text = result.err.Error() + ". Check saved state before trying again."
-			}
-			if result.saved > 0 {
-				text = fmt.Sprintf("%d saved. ", result.saved) + text
-			}
-		}
-		m.finishSecrets(text)
+		m.finishSecrets(m.secretWriteMessage(result))
 		return nil, true
 	}
 	if result.err != nil {
@@ -367,6 +345,49 @@ func (m *Model) secretResult(message tea.Msg) (tea.Cmd, bool) {
 		m.connectSecrets(result.err.Error())
 		return m.secretInputCommand(textinput.Blink), true
 	}
+	return m.secretsLoaded(result), true
+}
+
+// routeSecretInput delivers a field's asynchronous input only to the form
+// and focused field that started it.
+func (m *Model) routeSecretInput(result secretInputResult) tea.Cmd {
+	panel := &m.secrets
+	if !panel.open || result.generation != panel.generation || result.epoch != panel.inputEpoch || result.field != panel.focused || result.field >= len(panel.fields) {
+		return nil
+	}
+	if commands, ok := result.message.(tea.BatchMsg); ok {
+		wrapped := make([]tea.Cmd, len(commands))
+		for i, command := range commands {
+			wrapped[i] = result.wrap(command)
+		}
+		return tea.Batch(wrapped...)
+	}
+	field := &panel.fields[result.field]
+	var command tea.Cmd
+	field.input, command = field.input.Update(result.message)
+	return result.wrap(command)
+}
+
+func (m *Model) secretWriteMessage(result secretResult) string {
+	panel := &m.secrets
+	text := "Secrets saved. Waiting for the agent."
+	if panel.manual {
+		text = "Secret saved."
+	}
+	if result.err != nil {
+		text = result.err.Error() + ". Reopen /secrets to check before trying again."
+		if panel.manual {
+			text = result.err.Error() + ". Check saved state before trying again."
+		}
+		if result.saved > 0 {
+			text = fmt.Sprintf("%d saved. ", result.saved) + text
+		}
+	}
+	return text
+}
+
+func (m *Model) secretsLoaded(result secretResult) tea.Cmd {
+	panel := &m.secrets
 	// The configured API login stays local to this UI; it is never chat context.
 	m.config.API = panel.connection
 	panel.stage, panel.message = secretValues, ""
@@ -381,10 +402,10 @@ func (m *Model) secretResult(message tea.Msg) (tea.Cmd, bool) {
 	}
 	if len(panel.fields) == 0 {
 		m.finishSecrets("Secrets are saved. Waiting for the agent.")
-		return nil, true
+		return nil
 	}
 	m.focusSecret(0)
-	return m.secretInputCommand(textinput.Blink), true
+	return m.secretInputCommand(textinput.Blink)
 }
 
 func (m *Model) saveSecrets() tea.Cmd {
@@ -469,43 +490,7 @@ func (m *Model) secretKey(key tea.KeyMsg) tea.Cmd {
 		m.dismissSecrets()
 		return textinput.Blink
 	case "enter":
-		if panel.stage == secretFinished {
-			m.dismissSecrets()
-			return textinput.Blink
-		}
-		if len(panel.fields) == 0 {
-			return nil
-		}
-		if panel.focused < len(panel.fields)-1 {
-			m.focusSecret(panel.focused + 1)
-			return m.secretInputCommand(textinput.Blink)
-		}
-		if panel.stage == secretConnect {
-			panel.connection = Connection[host.BasicCredentials]{
-				URL: strings.TrimSpace(panel.fields[0].input.Value()),
-				Credentials: host.BasicCredentials{
-					Username: panel.fields[1].input.Value(),
-					Password: panel.fields[2].input.Value(),
-				},
-			}
-			if panel.onConnect != nil {
-				api, err := client.New(client.Connection{URL: panel.connection.URL, Credentials: panel.connection.Credentials})
-				if err != nil {
-					m.connectSecrets(err.Error())
-					return m.secretInputCommand(textinput.Blink)
-				}
-				api.Close()
-				m.config.API = panel.connection
-				resume := panel.onConnect
-				m.dismissSecrets()
-				return resume()
-			}
-			return m.loadSecrets()
-		}
-		if m.transient.current != nil {
-			return m.sendTransientSecret()
-		}
-		return m.saveSecrets()
+		return m.secretEnter()
 	case "r":
 		if m.transient.current != nil && panel.stage == secretFinished {
 			return m.readTransientSecret()
@@ -527,6 +512,52 @@ func (m *Model) secretKey(key tea.KeyMsg) tea.Cmd {
 	var cmd tea.Cmd
 	field.input, cmd = field.input.Update(key)
 	return m.secretInputCommand(cmd)
+}
+
+func (m *Model) secretEnter() tea.Cmd {
+	panel := &m.secrets
+	if panel.stage == secretFinished {
+		m.dismissSecrets()
+		return textinput.Blink
+	}
+	if len(panel.fields) == 0 {
+		return nil
+	}
+	if panel.focused < len(panel.fields)-1 {
+		m.focusSecret(panel.focused + 1)
+		return m.secretInputCommand(textinput.Blink)
+	}
+	if panel.stage == secretConnect {
+		return m.submitSecretConnection()
+	}
+	if m.transient.current != nil {
+		return m.sendTransientSecret()
+	}
+	return m.saveSecrets()
+}
+
+func (m *Model) submitSecretConnection() tea.Cmd {
+	panel := &m.secrets
+	panel.connection = Connection[host.BasicCredentials]{
+		URL: strings.TrimSpace(panel.fields[0].input.Value()),
+		Credentials: host.BasicCredentials{
+			Username: panel.fields[1].input.Value(),
+			Password: panel.fields[2].input.Value(),
+		},
+	}
+	if panel.onConnect == nil {
+		return m.loadSecrets()
+	}
+	api, err := client.New(client.Connection{URL: panel.connection.URL, Credentials: panel.connection.Credentials})
+	if err != nil {
+		m.connectSecrets(err.Error())
+		return m.secretInputCommand(textinput.Blink)
+	}
+	api.Close()
+	m.config.API = panel.connection
+	resume := panel.onConnect
+	m.dismissSecrets()
+	return resume()
 }
 
 func (m *Model) secretView() string {

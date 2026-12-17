@@ -48,16 +48,7 @@ func RunWithOptions(ctx context.Context, args []string, stdin io.Reader, stdout,
 	}
 	configuration, err := configuration(args, options)
 	if errors.Is(err, flag.ErrHelp) {
-		if len(configuration.arguments) > 0 && configuration.arguments[0] == "missions" {
-			return missionHelp(stdout)
-		}
-		if len(configuration.arguments) > 0 && configuration.arguments[0] == "secrets" {
-			return secretHelp(stdout)
-		}
-		if len(configuration.arguments) > 0 && configuration.arguments[0] == "sessions" {
-			return sessionHelp(stdout)
-		}
-		return help(stdout)
+		return requestedHelp(configuration.arguments, stdout)
 	}
 	if err != nil {
 		return &UsageError{cause: err}
@@ -65,25 +56,47 @@ func RunWithOptions(ctx context.Context, args []string, stdin io.Reader, stdout,
 	if len(configuration.arguments) == 0 || len(configuration.arguments) == 1 && configuration.arguments[0] == "help" {
 		return help(stdout)
 	}
-	if configuration.arguments[0] == "missions" {
+	return runCommand(ctx, configuration, stdin, stdout, stderr)
+}
+
+func runCommand(ctx context.Context, configuration config, stdin io.Reader, stdout, stderr io.Writer) error {
+	switch configuration.arguments[0] {
+	case "missions":
 		return runMissions(ctx, configuration, stdin, stdout)
-	}
-	if configuration.arguments[0] == "secrets" {
+	case "secrets":
 		return runSecrets(ctx, configuration, stdin, stdout, stderr)
-	}
-	if configuration.arguments[0] == "sessions" {
+	case "sessions":
 		return runSessions(ctx, configuration, stdout)
 	}
-	if len(configuration.arguments) == 2 && configuration.arguments[0] == "help" && configuration.arguments[1] == "missions" {
-		return missionHelp(stdout)
-	}
-	if len(configuration.arguments) == 2 && configuration.arguments[0] == "help" && configuration.arguments[1] == "secrets" {
-		return secretHelp(stdout)
-	}
-	if len(configuration.arguments) == 2 && configuration.arguments[0] == "help" && configuration.arguments[1] == "sessions" {
-		return sessionHelp(stdout)
+	if len(configuration.arguments) == 2 && configuration.arguments[0] == "help" {
+		if commandHelp := subcommandHelp(configuration.arguments[1]); commandHelp != nil {
+			return commandHelp(stdout)
+		}
 	}
 	return &UsageError{cause: errors.New("unknown command or arguments; run commander-admin --help")}
+}
+
+// requestedHelp answers -h/--help with the named command's help when it has one.
+func requestedHelp(arguments []string, stdout io.Writer) error {
+	if len(arguments) > 0 {
+		if commandHelp := subcommandHelp(arguments[0]); commandHelp != nil {
+			return commandHelp(stdout)
+		}
+	}
+	return help(stdout)
+}
+
+// subcommandHelp returns nil for names without command-specific help.
+func subcommandHelp(name string) func(io.Writer) error {
+	switch name {
+	case "missions":
+		return missionHelp
+	case "secrets":
+		return secretHelp
+	case "sessions":
+		return sessionHelp
+	}
+	return nil
 }
 
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, options Options) error {

@@ -90,39 +90,40 @@ func rateLimitDelay(headers http.Header) (time.Duration, bool) {
 	found := false
 	for _, name := range []string{"Retry-After", "Retry-After-Ms"} {
 		for _, value := range headers.Values(name) {
-			value = strings.TrimSpace(value)
-			unit := "s"
-			if name == "Retry-After-Ms" {
-				unit = "ms"
-			}
-			var delay time.Duration
-			number, err := strconv.ParseFloat(value, 64)
-			if err == nil && (math.IsNaN(number) || math.IsInf(number, 0)) {
-				continue
-			}
-			if err == nil || errors.Is(err, strconv.ErrRange) && math.IsInf(number, 1) {
-				scale := time.Second
-				if unit == "ms" {
-					scale = time.Millisecond
-				}
-				if number >= float64(math.MaxInt64)/float64(scale) {
-					// An excessive valid delay must not yield to a shorter hint.
-					delay, err = time.Duration(math.MaxInt64), nil
-				} else {
-					delay, err = time.ParseDuration(value + unit)
-				}
-			} else if name == "Retry-After" {
-				var until time.Time
-				until, err = http.ParseTime(value)
-				if err == nil {
-					delay = max(0, time.Until(until))
-				}
-			}
-			if err == nil && delay >= 0 {
+			if delay, ok := retryDelay(name, value); ok {
 				longest = max(longest, delay)
 				found = true
 			}
 		}
 	}
 	return longest, found
+}
+
+// retryDelay parses one retry hint; Retry-After also accepts an HTTP date.
+func retryDelay(name, value string) (time.Duration, bool) {
+	value = strings.TrimSpace(value)
+	unit, scale := "s", time.Second
+	if name == "Retry-After-Ms" {
+		unit, scale = "ms", time.Millisecond
+	}
+	var delay time.Duration
+	number, err := strconv.ParseFloat(value, 64)
+	if err == nil && (math.IsNaN(number) || math.IsInf(number, 0)) {
+		return 0, false
+	}
+	if err == nil || errors.Is(err, strconv.ErrRange) && math.IsInf(number, 1) {
+		if number >= float64(math.MaxInt64)/float64(scale) {
+			// An excessive valid delay must not yield to a shorter hint.
+			delay, err = time.Duration(math.MaxInt64), nil
+		} else {
+			delay, err = time.ParseDuration(value + unit)
+		}
+	} else if name == "Retry-After" {
+		var until time.Time
+		until, err = http.ParseTime(value)
+		if err == nil {
+			delay = max(0, time.Until(until))
+		}
+	}
+	return delay, err == nil && delay >= 0
 }

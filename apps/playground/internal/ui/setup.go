@@ -58,17 +58,7 @@ type connected struct {
 func (m *Model) setupResult(message tea.Msg) (tea.Cmd, bool) {
 	switch msg := message.(type) {
 	case providerKeyResult:
-		if msg.generation != m.generation {
-			return nil, true
-		}
-		m.busy = false
-		if msg.err != nil {
-			m.add("notice", "Saved provider key could not be loaded. Enter a key or set "+m.providerSecretName()+" before launch.")
-			msg.value = ""
-		}
-		m.settings.APIKey = msg.value
-		m.providerKey.loaded = msg.value != ""
-		return m.needKey(), true
+		return m.providerKeyLoaded(msg), true
 	case providerKeySaved:
 		if msg.err != nil {
 			m.add("notice", "Provider key could not be saved locally. Set "+m.providerSecretName()+" before your next launch.")
@@ -85,74 +75,100 @@ func (m *Model) setupResult(message tea.Msg) (tea.Cmd, bool) {
 	case initialProvider:
 		return m.selectProvider(string(msg)), true
 	case modelsResult:
-		if msg.generation != m.generation {
-			return nil, true
-		}
-		m.busy = false
-		m.setupError = ""
-		var authentication *llm.AuthenticationError
-		if errors.As(msg.err, &authentication) {
-			text := "API key rejected. Check the key and its permissions, then try again."
-			if m.config.Debug {
-				text += "\n" + msg.err.Error()
-			}
-			m.add("error", text)
-			m.settings.APIKey = ""
-			m.providerKey.entered = false
-			m.providerKey.loaded = false
-			m.modelClient = nil
-			return m.needKey(), true
-		}
-		if msg.err != nil || len(msg.names) == 0 {
-			text := "No models found. Enter an API base URL and model name manually."
-			if msg.err != nil {
-				text = "Model discovery failed: " + msg.err.Error() + ". Enter a base URL and model name, or /back."
-			}
-			m.add("error", text)
-			m.manual = true
-			m.setStage(stageURL, "API base URL", m.settings.BaseURL)
-		} else {
-			m.models = msg.names
-			m.setStage(stageModel, "/help, /back, or /exit", "")
-		}
-		return nil, true
+		return m.modelsLoaded(msg), true
 	case connected:
-		if msg.generation != m.generation {
-			if msg.client != nil {
-				_ = msg.client.Close()
-			}
-			return nil, true
-		}
-		m.busy = false
-		m.setupError = ""
-		if msg.err != nil {
-			var authentication *bridge.AuthenticationError
-			if errors.As(msg.err, &authentication) {
-				m.mcpCommand = authentication.Command
-				if m.config.MCP.Credentials.Token != "" {
-					m.add("error", "MCP token rejected. Try again.")
-				}
-				m.setStage(stageMCPToken, "MCP token (hidden)", "")
-				return nil, true
-			}
-			m.add("error", msg.err.Error())
-			m.setStage(stageMCP, "MCP URL", m.config.MCP.URL)
-			return nil, true
-		}
-		m.commander = msg.client
-		previous := m.restoreHistory()
-		m.engine = chat.NewWithHistory(m.ctx, m.modelClient, m.commander, previous)
-		m.setStage(stageChat, "Ask about missions, agents, or an objective…", "")
-		for _, notice := range m.config.Notices {
-			m.addPrivate("notice", notice)
-		}
-		if !m.config.AllInOne {
-			m.addPrivate("notice", "Try: Create a Hacker News digest.")
-		}
-		m.refresh()
-		return tea.Batch(waitEvent(m.engine), m.shareProviderSecret(), m.saveProviderKey(), m.saveSettings()), true
+		return m.connectedResult(msg), true
 	}
 	return nil, false
+}
+
+func (m *Model) providerKeyLoaded(msg providerKeyResult) tea.Cmd {
+	if msg.generation != m.generation {
+		return nil
+	}
+	m.busy = false
+	if msg.err != nil {
+		m.add("notice", "Saved provider key could not be loaded. Enter a key or set "+m.providerSecretName()+" before launch.")
+		msg.value = ""
+	}
+	m.settings.APIKey = msg.value
+	m.providerKey.loaded = msg.value != ""
+	return m.needKey()
+}
+
+func (m *Model) modelsLoaded(msg modelsResult) tea.Cmd {
+	if msg.generation != m.generation {
+		return nil
+	}
+	m.busy = false
+	m.setupError = ""
+	var authentication *llm.AuthenticationError
+	if errors.As(msg.err, &authentication) {
+		text := "API key rejected. Check the key and its permissions, then try again."
+		if m.config.Debug {
+			text += "\n" + msg.err.Error()
+		}
+		m.add("error", text)
+		m.settings.APIKey = ""
+		m.providerKey.entered = false
+		m.providerKey.loaded = false
+		m.modelClient = nil
+		return m.needKey()
+	}
+	if msg.err != nil || len(msg.names) == 0 {
+		text := "No models found. Enter an API base URL and model name manually."
+		if msg.err != nil {
+			text = "Model discovery failed: " + msg.err.Error() + ". Enter a base URL and model name, or /back."
+		}
+		m.add("error", text)
+		m.manual = true
+		m.setStage(stageURL, "API base URL", m.settings.BaseURL)
+	} else {
+		m.models = msg.names
+		m.setStage(stageModel, "/help, /back, or /exit", "")
+	}
+	return nil
+}
+
+func (m *Model) connectedResult(msg connected) tea.Cmd {
+	if msg.generation != m.generation {
+		if msg.client != nil {
+			_ = msg.client.Close()
+		}
+		return nil
+	}
+	m.busy = false
+	m.setupError = ""
+	if msg.err != nil {
+		m.connectFailed(msg.err)
+		return nil
+	}
+	m.commander = msg.client
+	previous := m.restoreHistory()
+	m.engine = chat.NewWithHistory(m.ctx, m.modelClient, m.commander, previous)
+	m.setStage(stageChat, "Ask about missions, agents, or an objective…", "")
+	for _, notice := range m.config.Notices {
+		m.addPrivate("notice", notice)
+	}
+	if !m.config.AllInOne {
+		m.addPrivate("notice", "Try: Create a Hacker News digest.")
+	}
+	m.refresh()
+	return tea.Batch(waitEvent(m.engine), m.shareProviderSecret(), m.saveProviderKey(), m.saveSettings())
+}
+
+func (m *Model) connectFailed(err error) {
+	var authentication *bridge.AuthenticationError
+	if errors.As(err, &authentication) {
+		m.mcpCommand = authentication.Command
+		if m.config.MCP.Credentials.Token != "" {
+			m.add("error", "MCP token rejected. Try again.")
+		}
+		m.setStage(stageMCPToken, "MCP token (hidden)", "")
+		return
+	}
+	m.add("error", err.Error())
+	m.setStage(stageMCP, "MCP URL", m.config.MCP.URL)
 }
 
 func (m *Model) selectProvider(value string) tea.Cmd {
@@ -269,26 +285,9 @@ func (m *Model) submit(value string) tea.Cmd {
 	case stageProvider, stageModel:
 		m.add("error", "Unknown setup command. Use /help, /back, or /exit.")
 	case stageURL:
-		if err := llm.ValidateURL(value); err != nil {
-			m.add("error", err.Error())
-			return nil
-		}
-		if value != m.settings.BaseURL && (m.providerKey.loaded || m.providerKey.entered) {
-			m.settings.APIKey = ""
-			m.providerKey.loaded, m.providerKey.entered = false, false
-		}
-		m.settings.BaseURL = value
-		return m.needKey()
+		return m.submitURL(value)
 	case stageKey:
-		if value == "" && m.provider.ID != "other" {
-			m.add("error", "An API key is required for this provider.")
-			return nil
-		}
-		m.settings.APIKey = value
-		m.providerKey.entered = value != ""
-		m.providerKey.loaded = false
-		m.input.EchoMode = textinput.EchoNormal
-		return m.chooseModel()
+		return m.submitKey(value)
 	case stageManualModel:
 		if value == "" {
 			m.add("error", "Enter a model name.")
@@ -297,15 +296,7 @@ func (m *Model) submit(value string) tea.Cmd {
 		m.settings.Model = value
 		return m.connect()
 	case stageMCP:
-		if err := llm.ValidateURL(value); err != nil {
-			m.add("error", err.Error())
-			return nil
-		}
-		if value != m.config.MCP.URL {
-			m.config.MCP.Credentials = host.BearerCredentials{}
-		}
-		m.config.MCP.URL = value
-		return m.connect()
+		return m.submitMCP(value)
 	case stageMCPToken:
 		credentials := host.BearerCredentials{Token: value}
 		if credentials.Validate() != nil {
@@ -316,6 +307,43 @@ func (m *Model) submit(value string) tea.Cmd {
 		return m.connect()
 	}
 	return nil
+}
+
+func (m *Model) submitURL(value string) tea.Cmd {
+	if err := llm.ValidateURL(value); err != nil {
+		m.add("error", err.Error())
+		return nil
+	}
+	if value != m.settings.BaseURL && (m.providerKey.loaded || m.providerKey.entered) {
+		m.settings.APIKey = ""
+		m.providerKey.loaded, m.providerKey.entered = false, false
+	}
+	m.settings.BaseURL = value
+	return m.needKey()
+}
+
+func (m *Model) submitKey(value string) tea.Cmd {
+	if value == "" && m.provider.ID != "other" {
+		m.add("error", "An API key is required for this provider.")
+		return nil
+	}
+	m.settings.APIKey = value
+	m.providerKey.entered = value != ""
+	m.providerKey.loaded = false
+	m.input.EchoMode = textinput.EchoNormal
+	return m.chooseModel()
+}
+
+func (m *Model) submitMCP(value string) tea.Cmd {
+	if err := llm.ValidateURL(value); err != nil {
+		m.add("error", err.Error())
+		return nil
+	}
+	if value != m.config.MCP.URL {
+		m.config.MCP.Credentials = host.BearerCredentials{}
+	}
+	m.config.MCP.URL = value
+	return m.connect()
 }
 
 func (m *Model) setupInput(value string) tea.Cmd {

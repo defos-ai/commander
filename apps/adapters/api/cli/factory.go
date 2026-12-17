@@ -88,61 +88,16 @@ func openDependencies(ctx context.Context, configuration config) (result *depend
 			err = errors.Join(err, deps.Close())
 		}
 	}()
-	deps.Bus, err = createBus(ctx, configuration.busURL)
-	if err != nil {
-		return nil, fmt.Errorf("bus-url: %w", err)
+	if err := deps.openStorage(ctx, configuration); err != nil {
+		return nil, err
 	}
-	deps.closers = append(deps.closers, deps.Bus.Close)
-	deps.ArtifactStore, err = deps.createArtifactStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
-	}
-	deps.ArtifactFileStore, err = deps.createArtifactFileStore(ctx, configuration.storageURL)
-	if err != nil {
-		return nil, fmt.Errorf("storage-url: %w", err)
-	}
-	deps.ReportStore, err = deps.createReportStore(ctx, configuration.storageURL)
-	if err != nil {
-		return nil, fmt.Errorf("storage-url: %w", err)
-	}
-	deps.SessionStore, err = deps.createSessionStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("session database: %w", err)
-	}
-	deps.OperationStore, err = deps.createOperationStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
-	}
-	deps.ExecutionStore, err = deps.createExecutionStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("execution database: %w", err)
-	}
-	deps.AgentStore, err = deps.createAgentStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
-	}
-	deps.ControllerStore, err = deps.createControllerStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
-	}
-	deps.MissionStore, err = deps.createMissionStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
-	}
-	deps.ActionStore, err = deps.createActionStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
+	if err := deps.openRecordStores(ctx, configuration.databaseURL); err != nil {
+		return nil, err
 	}
 	if configuration.secretCipher != nil {
-		secretStore, requests, err := deps.createSecretStores(ctx, configuration.databaseURL)
-		if err != nil {
-			return nil, fmt.Errorf("secret database: %w", err)
-		}
-		deps.SecretService, err = secretservice.NewService(secretStore, configuration.secretCipher)
-		if err != nil {
+		if err := deps.openSecrets(ctx, configuration); err != nil {
 			return nil, err
 		}
-		deps.SecretRequestStore = requests
 	}
 	if os.Getenv("ENV") == "tests" {
 		deps.TestCleaner, err = deps.createTestCleaner(ctx, configuration.storageURL, configuration.databaseURL)
@@ -154,6 +109,76 @@ func openDependencies(ctx context.Context, configuration config) (result *depend
 		return nil, err
 	}
 	return deps, nil
+}
+
+// openStorage opens the bus, artifact metadata and file stores, and report
+// store. The caller closes everything already opened when any step fails.
+func (d *dependencies) openStorage(ctx context.Context, configuration config) error {
+	var err error
+	d.Bus, err = createBus(ctx, configuration.busURL)
+	if err != nil {
+		return fmt.Errorf("bus-url: %w", err)
+	}
+	d.closers = append(d.closers, d.Bus.Close)
+	d.ArtifactStore, err = d.createArtifactStore(ctx, configuration.databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	d.ArtifactFileStore, err = d.createArtifactFileStore(ctx, configuration.storageURL)
+	if err != nil {
+		return fmt.Errorf("storage-url: %w", err)
+	}
+	d.ReportStore, err = d.createReportStore(ctx, configuration.storageURL)
+	if err != nil {
+		return fmt.Errorf("storage-url: %w", err)
+	}
+	return nil
+}
+
+func (d *dependencies) openRecordStores(ctx context.Context, databaseURL string) error {
+	var err error
+	d.SessionStore, err = d.createSessionStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("session database: %w", err)
+	}
+	d.OperationStore, err = d.createOperationStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	d.ExecutionStore, err = d.createExecutionStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("execution database: %w", err)
+	}
+	d.AgentStore, err = d.createAgentStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	d.ControllerStore, err = d.createControllerStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	d.MissionStore, err = d.createMissionStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	d.ActionStore, err = d.createActionStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	return nil
+}
+
+func (d *dependencies) openSecrets(ctx context.Context, configuration config) error {
+	secretStore, requests, err := d.createSecretStores(ctx, configuration.databaseURL)
+	if err != nil {
+		return fmt.Errorf("secret database: %w", err)
+	}
+	d.SecretService, err = secretservice.NewService(secretStore, configuration.secretCipher)
+	if err != nil {
+		return err
+	}
+	d.SecretRequestStore = requests
+	return nil
 }
 
 func createBus(ctx context.Context, rawURL string) (comms.Bus, error) {

@@ -69,24 +69,7 @@ func (m *Model) pendingQuestions(operation bridge.Operation) []pendingQuestion {
 }
 
 func (m *Model) syncQuestion() bool {
-	var latest *pendingQuestion
-	total := 0
-	for _, operation := range m.operations {
-		pending := m.pendingQuestions(operation)
-		count := len(pending)
-		if len(operation.Questions) == 0 && count > 0 {
-			count = max(count, operation.RemainingQuestions+1)
-		}
-		total += count
-		for _, candidate := range pending {
-			if latest == nil || candidate.question.AskedAt.After(latest.question.AskedAt) ||
-				(candidate.question.AskedAt.Equal(latest.question.AskedAt) &&
-					(candidate.key.operationID > latest.key.operationID || candidate.key.operationID == latest.key.operationID && candidate.key.questionID > latest.key.questionID)) {
-				copy := candidate
-				latest = &copy
-			}
-		}
-	}
+	latest, total := m.latestQuestion()
 	old := m.questions.current
 	changed := (old == nil) != (latest == nil) || (old != nil && latest != nil && old.key != latest.key)
 	m.questions.current = latest
@@ -100,6 +83,37 @@ func (m *Model) syncQuestion() bool {
 		m.focusQuestion(latest != nil)
 	}
 	return changed
+}
+
+// latestQuestion returns the most recently asked pending question and the
+// number of pending questions across watched operations.
+func (m *Model) latestQuestion() (*pendingQuestion, int) {
+	var latest *pendingQuestion
+	total := 0
+	for _, operation := range m.operations {
+		pending := m.pendingQuestions(operation)
+		count := len(pending)
+		if len(operation.Questions) == 0 && count > 0 {
+			count = max(count, operation.RemainingQuestions+1)
+		}
+		total += count
+		for _, candidate := range pending {
+			if latest == nil || newerQuestion(candidate, *latest) {
+				copy := candidate
+				latest = &copy
+			}
+		}
+	}
+	return latest, total
+}
+
+// newerQuestion orders by ask time, breaking ties by operation then question ID.
+func newerQuestion(candidate, latest pendingQuestion) bool {
+	if candidate.question.AskedAt.After(latest.question.AskedAt) {
+		return true
+	}
+	return candidate.question.AskedAt.Equal(latest.question.AskedAt) &&
+		(candidate.key.operationID > latest.key.operationID || candidate.key.operationID == latest.key.operationID && candidate.key.questionID > latest.key.questionID)
 }
 
 func (m *Model) focusQuestion(focused bool) {
@@ -129,7 +143,7 @@ func (m *Model) questionKey(key tea.KeyMsg) bool {
 		m.focusQuestion(!panel.focused)
 		return true
 	}
-	if !panel.focused || key.String() == "ctrl+c" || key.String() == "ctrl+d" || key.String() == "pgup" || key.String() == "pgdown" {
+	if !panel.focused || chatOwnsKey(key.String()) {
 		return false
 	}
 	// Slash commands always address chat and leave both drafts intact.
@@ -148,34 +162,59 @@ func (m *Model) questionKey(key tea.KeyMsg) bool {
 		return true
 	case "up", "down":
 		if !panel.editing {
-			if key.String() == "up" {
-				panel.selection = max(0, panel.selection-1)
-			} else {
-				panel.selection = min(options, panel.selection+1)
-			}
+			panel.moveSelection(key.String() == "up", options)
 			return true
 		}
 	case "enter":
-		answer := panel.input.Value()
-		if !panel.editing && panel.selection < options {
-			answer = panel.current.question.Options[panel.selection]
-		} else if !panel.editing {
-			panel.editing = true
-			panel.input.Focus()
-			return true
-		}
-		if strings.TrimSpace(answer) == "" {
-			panel.error = "Enter an answer."
-			return true
-		}
-		if err := m.engine.AnswerQuestion(panel.current.key.operationID, panel.current.key.questionID, answer); err != nil {
-			panel.error = err.Error()
-		} else {
-			panel.submitting = true
-			panel.error = ""
-		}
+		m.answerQuestion(options)
 		return true
 	}
+	panel.edit(key, options)
+	return true
+}
+
+// chatOwnsKey reports keys that stay with chat while a question is focused.
+func chatOwnsKey(key string) bool {
+	switch key {
+	case "ctrl+c", "ctrl+d", "pgup", "pgdown":
+		return true
+	}
+	return false
+}
+
+func (panel *questionPanel) moveSelection(up bool, options int) {
+	if up {
+		panel.selection = max(0, panel.selection-1)
+	} else {
+		panel.selection = min(options, panel.selection+1)
+	}
+}
+
+// answerQuestion submits the selected choice or the typed answer; choosing
+// "Write an answer…" switches to editing instead.
+func (m *Model) answerQuestion(options int) {
+	panel := &m.questions
+	answer := panel.input.Value()
+	if !panel.editing && panel.selection < options {
+		answer = panel.current.question.Options[panel.selection]
+	} else if !panel.editing {
+		panel.editing = true
+		panel.input.Focus()
+		return
+	}
+	if strings.TrimSpace(answer) == "" {
+		panel.error = "Enter an answer."
+		return
+	}
+	if err := m.engine.AnswerQuestion(panel.current.key.operationID, panel.current.key.questionID, answer); err != nil {
+		panel.error = err.Error()
+	} else {
+		panel.submitting = true
+		panel.error = ""
+	}
+}
+
+func (panel *questionPanel) edit(key tea.KeyMsg, options int) {
 	if key.Type == tea.KeyRunes && !panel.editing {
 		panel.editing = true
 		panel.selection = options
@@ -184,7 +223,6 @@ func (m *Model) questionKey(key tea.KeyMsg) bool {
 	if panel.editing {
 		panel.input, _ = panel.input.Update(key)
 	}
-	return true
 }
 
 func (m *Model) questionView(now time.Time) string {

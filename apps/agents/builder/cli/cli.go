@@ -13,6 +13,7 @@ import (
 	builder "github.com/defos-ai/commander/apps/agents/builder"
 	agents "github.com/defos-ai/commander/framework/agent"
 	"github.com/defos-ai/commander/framework/agent/action"
+	"github.com/defos-ai/commander/framework/domain/artifacts"
 	"github.com/defos-ai/commander/framework/domain/sessions"
 	"github.com/defos-ai/commander/framework/host"
 	"github.com/defos-ai/commander/framework/id"
@@ -39,12 +40,9 @@ func Run(ctx context.Context, args []string, stderr io.Writer) (result error) {
 	if err != nil {
 		return err
 	}
-	agentID := configuration.agentID
-	if agentID == "" {
-		agentID, err = id.AgentID(string(builder.AgentType))
-		if err != nil {
-			return err
-		}
+	agentID, err := resolveAgentID(configuration.agentID)
+	if err != nil {
+		return err
 	}
 	logger = logger.With("service", serviceName, "agent_type", builder.AgentType, "agent_id", agentID)
 	defer func() {
@@ -59,25 +57,9 @@ func Run(ctx context.Context, args []string, stderr io.Writer) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, dependencies.Close()) }()
-	actions := []action.Executor{}
-	var workspaces sessions.Provider
-	if configuration.actionNames == nil || len(configuration.actionNames) > 0 {
-		actions, workspaces, err = builder.NewActions(configuration.workspaceDir, dependencies.ArtifactFileStore, configuration.defaultVisibility)
-		if err != nil {
-			return err
-		}
-	}
-	if configuration.actionNames != nil {
-		selected := make([]action.Executor, 0, len(configuration.actionNames))
-		for _, name := range configuration.actionNames {
-			for _, instance := range actions {
-				if instance.Action().Name == name {
-					selected = append(selected, instance)
-					break
-				}
-			}
-		}
-		actions = selected
+	actions, workspaces, err := selectActions(configuration, dependencies.ArtifactFileStore)
+	if err != nil {
+		return err
 	}
 	agent, err := builder.NewAgent(agents.AgentConfig{
 		ID:                agentID,
@@ -96,6 +78,42 @@ func Run(ctx context.Context, args []string, stderr io.Writer) (result error) {
 	}
 	logger.Info("agent starting", "heartbeat_interval", configuration.heartbeatInterval)
 	return agent.Serve(ctx, dependencies.Bus, configuration.scope)
+}
+
+// resolveAgentID keeps a configured ID and otherwise generates a fresh one.
+func resolveAgentID(configured string) (string, error) {
+	if configured != "" {
+		return configured, nil
+	}
+	return id.AgentID(string(builder.AgentType))
+}
+
+// selectActions builds the catalog unless actions were explicitly set empty,
+// then keeps only explicitly named actions in the requested order. The
+// workspace provider is returned whenever the catalog was built.
+func selectActions(configuration config, store artifacts.ArtifactFileStore) ([]action.Executor, sessions.Provider, error) {
+	actions := []action.Executor{}
+	var workspaces sessions.Provider
+	if configuration.actionNames == nil || len(configuration.actionNames) > 0 {
+		var err error
+		actions, workspaces, err = builder.NewActions(configuration.workspaceDir, store, configuration.defaultVisibility)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if configuration.actionNames == nil {
+		return actions, workspaces, nil
+	}
+	selected := make([]action.Executor, 0, len(configuration.actionNames))
+	for _, name := range configuration.actionNames {
+		for _, instance := range actions {
+			if instance.Action().Name == name {
+				selected = append(selected, instance)
+				break
+			}
+		}
+	}
+	return selected, workspaces, nil
 }
 
 func Main(args []string, stderr io.Writer) int {

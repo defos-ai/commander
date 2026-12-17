@@ -20,27 +20,18 @@ func runMissions(ctx context.Context, configuration config, stdin io.Reader, std
 		return missionHelp(stdout)
 	}
 	command := args[0]
-	wantArguments := 1
-	if command == "export" || command == "validate" || command == "import" || command == "update" {
-		wantArguments = 2
-	} else if command != "list" && command != "seed" {
-		return missionUsage()
-	}
-	if len(args) != wantArguments || configuration.dryRun && command != "import" && command != "seed" {
-		return missionUsage()
+	if err := validateMissionArguments(command, args, configuration.dryRun); err != nil {
+		return err
 	}
 	var definitions []missions.Definition
 	if command == "validate" || command == "import" || command == "update" {
 		var err error
-		definitions, err = readMissions(args[1], stdin)
+		definitions, err = readMissionArgument(command, args[1], stdin)
 		if err != nil {
-			return &UsageError{cause: err}
+			return err
 		}
 		if command == "validate" {
 			return showValidation(stdout, definitions, configuration.json)
-		}
-		if command == "update" && len(definitions) != 1 {
-			return &UsageError{cause: errors.New("mission update requires exactly one definition")}
 		}
 	}
 	api, err := client.New(configuration.connection)
@@ -48,6 +39,34 @@ func runMissions(ctx context.Context, configuration config, stdin io.Reader, std
 		return &UsageError{cause: err}
 	}
 	defer api.Close()
+	return runMissionCommand(ctx, api, command, args, definitions, configuration, stdout)
+}
+
+func validateMissionArguments(command string, args []string, dryRun bool) error {
+	wantArguments := 1
+	if command == "export" || command == "validate" || command == "import" || command == "update" {
+		wantArguments = 2
+	} else if command != "list" && command != "seed" {
+		return missionUsage()
+	}
+	if len(args) != wantArguments || dryRun && command != "import" && command != "seed" {
+		return missionUsage()
+	}
+	return nil
+}
+
+func readMissionArgument(command, path string, stdin io.Reader) ([]missions.Definition, error) {
+	definitions, err := readMissions(path, stdin)
+	if err != nil {
+		return nil, &UsageError{cause: err}
+	}
+	if command == "update" && len(definitions) != 1 {
+		return nil, &UsageError{cause: errors.New("mission update requires exactly one definition")}
+	}
+	return definitions, nil
+}
+
+func runMissionCommand(ctx context.Context, api *client.Client, command string, args []string, definitions []missions.Definition, configuration config, stdout io.Writer) error {
 	switch command {
 	case "list":
 		definitions, err := missions.List(ctx, api)
@@ -63,28 +82,34 @@ func runMissions(ctx context.Context, configuration config, stdin io.Reader, std
 		return writeJSON(stdout, definition.JSON)
 	case "import":
 		result, importError := missions.Import(ctx, api, definitions, configuration.dryRun)
-		if err := showImport(stdout, result, configuration.json); err != nil {
-			return errors.Join(importError, err)
-		}
-		return importError
+		return reportImport(stdout, result, importError, configuration.json)
 	case "update":
-		definition, err := missions.Update(ctx, api, definitions[0])
-		if err != nil {
-			return err
-		}
-		if configuration.json {
-			return writeJSON(stdout, definition.JSON)
-		}
-		_, err = fmt.Fprintf(stdout, "Updated mission %q.\n", definition.Name)
-		return err
+		return updateMission(ctx, api, definitions[0], configuration.json, stdout)
 	case "seed":
 		result, seedError := missions.Seed(ctx, api, configuration.dryRun)
-		if err := showImport(stdout, result, configuration.json); err != nil {
-			return errors.Join(seedError, err)
-		}
-		return seedError
+		return reportImport(stdout, result, seedError, configuration.json)
 	}
 	return nil
+}
+
+// reportImport shows completed and unattempted items even when the import failed.
+func reportImport(output io.Writer, result missions.ImportResult, importError error, asJSON bool) error {
+	if err := showImport(output, result, asJSON); err != nil {
+		return errors.Join(importError, err)
+	}
+	return importError
+}
+
+func updateMission(ctx context.Context, api *client.Client, definition missions.Definition, asJSON bool, stdout io.Writer) error {
+	definition, err := missions.Update(ctx, api, definition)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return writeJSON(stdout, definition.JSON)
+	}
+	_, err = fmt.Fprintf(stdout, "Updated mission %q.\n", definition.Name)
+	return err
 }
 
 func missionUsage() error {
