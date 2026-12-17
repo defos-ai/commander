@@ -19,97 +19,146 @@ import (
 	"github.com/defos-ai/commander/framework/id"
 )
 
+// producerResult is a source execution's accepted successful action result.
+type producerResult struct {
+	command messages.Message
+	call    actions.ActionCall
+	output  actions.ActionOutput
+}
+
 func (w *Worker) forwardSharedResult(ctx context.Context, source sharedData) error {
 	if w.operationStore == nil || source.OperationID == "" {
 		return nil
 	}
+	result, ok, err := w.acceptedProducerResult(ctx, source)
+	if err != nil || !ok {
+		return err
+	}
+	op, batchID, ok, err := w.sharedResultOperation(ctx, source, result)
+	if err != nil || !ok {
+		return err
+	}
+	return w.forwardResultToTasks(ctx, op, source, result, batchID)
+}
+
+// acceptedProducerResult reports false without error when the saved execution
+// did not succeed.
+func (w *Worker) acceptedProducerResult(ctx context.Context, source sharedData) (producerResult, bool, error) {
 	stored, err := w.executionStore.Get(ctx, source.AgentID, source.CommandID)
 	if err != nil {
-		return err
+		return producerResult{}, false, err
 	}
 	if err := stored.Validate(); err != nil {
-		return err
+		return producerResult{}, false, err
 	}
 	if stored.Command.AgentID != source.AgentID || stored.Command.ID != source.CommandID || (stored.Command.OperationID != source.OperationID || stored.Command.TaskID != source.TaskID) {
-		return errors.New("shared result does not match its saved execution")
+		return producerResult{}, false, errors.New("shared result does not match its saved execution")
 	}
 	if stored.Result == nil || stored.Result.Type != messages.ActionSucceeded {
-		return nil
+		return producerResult{}, false, nil
 	}
 	var call actions.ActionCall
 	if err := domain.Decode(stored.Command.Payload, &call); err != nil {
-		return err
+		return producerResult{}, false, err
 	}
 	output, err := executions.DecodeActionResult(*stored.Result, source.AgentID, source.CommandID, call)
 	if err != nil {
-		return err
+		return producerResult{}, false, err
 	}
+	return producerResult{command: stored.Command, call: call, output: output}, true, nil
+}
+
+// sharedResultOperation returns the saved operation and producer batch when the
+// result should be shared now.
+func (w *Worker) sharedResultOperation(ctx context.Context, source sharedData, result producerResult) (operations.Operation, string, bool, error) {
 	op, err := w.operationStore.Get(ctx, source.OperationID)
 	if errors.Is(err, operations.ErrUnknownOperation) {
-		return nil
+		return operations.Operation{}, "", false, nil
 	}
 	if err != nil {
-		return err
+		return operations.Operation{}, "", false, err
 	}
 	if op.ID != source.OperationID {
-		return errors.New("shared result operation does not match its saved scope")
+		return operations.Operation{}, "", false, errors.New("shared result operation does not match its saved scope")
 	}
 	if op.Status.Terminal() || op.Mission.Policies == nil || len(op.Mission.Policies.Sharing) == 0 {
-		return nil
+		return operations.Operation{}, "", false, nil
 	}
 	if err := op.Mission.Policies.Validate(); err != nil {
-		return err
+		return operations.Operation{}, "", false, err
 	}
 	index := slices.IndexFunc(op.Tasks, func(task operations.Task) bool { return task.ID == source.TaskID })
 	if index < 0 {
-		return nil
+		return operations.Operation{}, "", false, nil
 	}
-	if !sharedTaskMatches(op.Tasks[index], stored.Command, call) {
-		return errors.New("shared result has no matching saved task dispatch")
+	if !sharedTaskMatches(op.Tasks[index], result.command, result.call) {
+		return operations.Operation{}, "", false, errors.New("shared result has no matching saved task dispatch")
 	}
 	batchID := op.Tasks[index].BatchID
 	// Batched results follow the operation worker's saved event sequence, not
 	// the independently accepted execution notification.
 	if batchID != "" && source.BatchID != batchID {
-		return nil
+		return operations.Operation{}, "", false, nil
 	}
+	return op, batchID, true, nil
+}
+
+func (w *Worker) forwardResultToTasks(ctx context.Context, op operations.Operation, source sharedData, result producerResult, batchID string) error {
+	call, output := result.call, result.output
 	identity := agentevents.SharedDataSource{AgentID: source.AgentID, CommandID: source.CommandID, ActionName: call.ActionName, OperationID: source.OperationID, TaskID: source.TaskID}
-	var accepted []artifacts.Artifact
-	var artifactErr, forwardingErr error
-	artifactsRead := false
+	accepted := lazyArtifacts{refs: output.Artifacts}
+	var forwardingErr error
 	for _, task := range op.Tasks {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(forwardingErr, err)
 		}
-		if task.ID == source.TaskID || task.OperationID != op.ID || task.Status != operations.TaskRunning ||
-			task.DeadlineAt == nil || !time.Now().Before(*task.DeadlineAt) {
-			continue
-		}
-		if batchID != "" && !w.batchRecipient(batchID, source.TaskID, task) {
+		if !w.resultRecipient(op.ID, source.TaskID, batchID, task) {
 			continue
 		}
 		shareResults, shareArtifacts := sharedResultKinds(op.Mission.Policies.Sharing, call.ActionName, task.ActionName)
 		if !shareResults && (!shareArtifacts || len(output.Artifacts) == 0) {
 			continue
 		}
-		update := agentevents.SharedData{Source: identity, BatchID: op.Tasks[index].BatchID}
+		update := agentevents.SharedData{Source: identity, BatchID: batchID}
 		if shareResults {
 			update.Result = bytes.Clone(output.Output)
 		}
 		if shareArtifacts && len(output.Artifacts) != 0 {
-			if !artifactsRead {
-				accepted, artifactErr = w.sharedArtifacts(ctx, output.Artifacts)
-				artifactsRead = true
-			}
-			if artifactErr != nil {
-				forwardingErr = errors.Join(forwardingErr, artifactErr)
+			loaded, err := accepted.load(ctx, w)
+			if err != nil {
+				forwardingErr = errors.Join(forwardingErr, err)
 				continue
 			}
-			update.Artifacts = artifacts.CloneAll(accepted)
+			update.Artifacts = artifacts.CloneAll(loaded)
 		}
 		forwardingErr = errors.Join(forwardingErr, w.publishSharedUpdate(ctx, task, update))
 	}
 	return forwardingErr
+}
+
+func (w *Worker) resultRecipient(operationID, producerID, batchID string, task operations.Task) bool {
+	if task.ID == producerID || task.OperationID != operationID || task.Status != operations.TaskRunning ||
+		task.DeadlineAt == nil || !time.Now().Before(*task.DeadlineAt) {
+		return false
+	}
+	return batchID == "" || w.batchRecipient(batchID, producerID, task)
+}
+
+// lazyArtifacts reads accepted artifact metadata at most once per forwarded
+// result and retains a failed read for every later recipient.
+type lazyArtifacts struct {
+	refs     []artifacts.Artifact
+	accepted []artifacts.Artifact
+	err      error
+	read     bool
+}
+
+func (a *lazyArtifacts) load(ctx context.Context, w *Worker) ([]artifacts.Artifact, error) {
+	if !a.read {
+		a.accepted, a.err = w.sharedArtifacts(ctx, a.refs)
+		a.read = true
+	}
+	return a.accepted, a.err
 }
 
 func sharedResultKinds(policy policies.SharingPolicy, from, to string) (results, artifacts bool) {
@@ -150,6 +199,16 @@ func (w *Worker) sharedRecipient(ctx context.Context, task operations.Task) (boo
 		!id.ValidAgent(task.AgentID) || !id.Valid(task.CommandID) {
 		return false, nil
 	}
+	if active, err := w.recipientTaskSaved(ctx, task); err != nil || !active {
+		return false, err
+	}
+	if active, err := w.recipientClaimOpen(ctx, task); err != nil || !active {
+		return false, err
+	}
+	return w.recipientAgentWorking(ctx, task)
+}
+
+func (w *Worker) recipientTaskSaved(ctx context.Context, task operations.Task) (bool, error) {
 	op, err := w.operationStore.Get(ctx, task.OperationID)
 	if errors.Is(err, operations.ErrUnknownOperation) {
 		return false, nil
@@ -167,11 +226,15 @@ func (w *Worker) sharedRecipient(ctx context.Context, task operations.Task) (boo
 	if index < 0 {
 		return false, nil
 	}
-	current := op.Tasks[index]
-	if current.Status != operations.TaskRunning || current.OperationID != task.OperationID || current.AgentID != task.AgentID ||
-		current.ActionName != task.ActionName || current.CommandID != task.CommandID || current.DeadlineAt == nil || !current.DeadlineAt.Equal(*task.DeadlineAt) {
-		return false, nil
-	}
+	return sameRunningDispatch(op.Tasks[index], task), nil
+}
+
+func sameRunningDispatch(current, task operations.Task) bool {
+	return current.Status == operations.TaskRunning && current.OperationID == task.OperationID && current.AgentID == task.AgentID &&
+		current.ActionName == task.ActionName && current.CommandID == task.CommandID && current.DeadlineAt != nil && current.DeadlineAt.Equal(*task.DeadlineAt)
+}
+
+func (w *Worker) recipientClaimOpen(ctx context.Context, task operations.Task) (bool, error) {
 	claim, err := w.executionStore.Get(ctx, task.AgentID, task.CommandID)
 	if errors.Is(err, executions.ErrUnknownExecution) {
 		return false, nil
@@ -190,6 +253,10 @@ func (w *Worker) sharedRecipient(ctx context.Context, task operations.Task) (boo
 		!claim.Command.ExpiresAt.IsZero() && !time.Now().Before(claim.Command.ExpiresAt) {
 		return false, nil
 	}
+	return true, nil
+}
+
+func (w *Worker) recipientAgentWorking(ctx context.Context, task operations.Task) (bool, error) {
 	record, err := w.agents.Agent(ctx, task.AgentID)
 	if errors.Is(err, agents.ErrUnknownAgent) {
 		return false, nil

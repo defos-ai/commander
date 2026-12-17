@@ -33,6 +33,15 @@ func (c LogConsumer) Consume(ctx context.Context, message messages.Message) erro
 	if err != nil {
 		return fmt.Errorf("read logged execution: %w", err)
 	}
+	if err := checkLogClaim(record, log); err != nil {
+		return err
+	}
+	return c.persistLog(ctx, log)
+}
+
+// checkLogClaim verifies that a log belongs to the saved execution claim and
+// its dispatched action.
+func checkLogClaim(record executions.Execution, log executions.Log) error {
 	if err := record.Validate(); err != nil {
 		return fmt.Errorf("invalid logged execution claim: %w", err)
 	}
@@ -47,6 +56,11 @@ func (c LogConsumer) Consume(ctx context.Context, message messages.Message) erro
 	if call.ActionName != log.ActionName {
 		return InvalidMessage(errors.New("execution log does not match its claimed action"))
 	}
+	return nil
+}
+
+// persistLog appends the log and confirms the saved record matches it.
+func (c LogConsumer) persistLog(ctx context.Context, log executions.Log) error {
 	if err := c.Executions.AppendLog(ctx, log); err != nil {
 		if errors.Is(err, executions.ErrLogConflict) {
 			return InvalidMessage(err)

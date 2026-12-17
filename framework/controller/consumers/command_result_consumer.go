@@ -62,20 +62,11 @@ func (c CommandResultConsumer) Consume(ctx context.Context, message messages.Mes
 // may have expired while the controller was down and is not required to accept
 // the result of a command this controller already dispatched.
 func (c CommandResultConsumer) acceptActionResult(ctx context.Context, message messages.Message, stored executions.Execution, receivedAt time.Time) error {
-	if err := stored.Validate(); err != nil {
-		return fmt.Errorf("invalid execution claim: %w", err)
+	call, err := claimedActionCall(message, stored)
+	if err != nil {
+		return err
 	}
 	command := stored.Command
-	if command.AgentID != message.AgentID || command.ID != message.CorrelationID || (command.OperationID != message.OperationID || command.TaskID != message.TaskID) {
-		return InvalidMessage(errors.New("action result does not match its execution claim"))
-	}
-	var call actionmodel.ActionCall
-	if err := domain.Decode(command.Payload, &call); err != nil {
-		return fmt.Errorf("decode claimed action request: %w", err)
-	}
-	if err := call.Validate(); err != nil || (call.OperationID != command.OperationID || call.TaskID != command.TaskID) {
-		return errors.New("invalid claimed action request")
-	}
 	_, resultErr := executions.DecodeActionResult(message, command.AgentID, command.ID, call)
 	var failure *executions.CommandFailure
 	if resultErr != nil && !errors.As(resultErr, &failure) {
@@ -84,13 +75,7 @@ func (c CommandResultConsumer) acceptActionResult(ctx context.Context, message m
 
 	// The database is the acknowledgement boundary. Neither the caller nor
 	// the agent receives acceptance until the terminal result is durable.
-	if err := c.Executions.Complete(ctx, message); err != nil {
-		if errors.Is(err, executions.ErrExecutionConflict) || errors.Is(err, executions.ErrUnknownExecution) {
-			return InvalidMessage(err)
-		}
-		return fmt.Errorf("persist action result: %w", err)
-	}
-	if err := (ArtifactConsumer{Store: c.Artifacts}).Consume(ctx, message); err != nil {
+	if err := c.persistActionResult(ctx, message); err != nil {
 		return err
 	}
 	if stored.Result == nil {
@@ -111,11 +96,48 @@ func (c CommandResultConsumer) acceptActionResult(ctx context.Context, message m
 	if err := c.State.CheckOpen(); err != nil {
 		return err
 	}
-	if pending, ok := c.State.Pending[command.ID]; ok && pending.AgentID == command.AgentID && (pending.OperationID == command.OperationID && pending.TaskID == command.TaskID) && pending.Expected == controllerevents.ActionSucceeded {
-		delete(c.State.Pending, command.ID)
-		pending.Reply <- state.CommandReply{Message: message, Err: resultErr}
-	}
+	c.replyPendingAction(command, message, resultErr)
 	return nil
+}
+
+// claimedActionCall validates the saved execution claim against the result and
+// returns the action request it dispatched.
+func claimedActionCall(message messages.Message, stored executions.Execution) (actionmodel.ActionCall, error) {
+	if err := stored.Validate(); err != nil {
+		return actionmodel.ActionCall{}, fmt.Errorf("invalid execution claim: %w", err)
+	}
+	command := stored.Command
+	if command.AgentID != message.AgentID || command.ID != message.CorrelationID || (command.OperationID != message.OperationID || command.TaskID != message.TaskID) {
+		return actionmodel.ActionCall{}, InvalidMessage(errors.New("action result does not match its execution claim"))
+	}
+	var call actionmodel.ActionCall
+	if err := domain.Decode(command.Payload, &call); err != nil {
+		return actionmodel.ActionCall{}, fmt.Errorf("decode claimed action request: %w", err)
+	}
+	if err := call.Validate(); err != nil || (call.OperationID != command.OperationID || call.TaskID != command.TaskID) {
+		return actionmodel.ActionCall{}, errors.New("invalid claimed action request")
+	}
+	return call, nil
+}
+
+// persistActionResult saves the terminal result and its artifact metadata.
+func (c CommandResultConsumer) persistActionResult(ctx context.Context, message messages.Message) error {
+	if err := c.Executions.Complete(ctx, message); err != nil {
+		if errors.Is(err, executions.ErrExecutionConflict) || errors.Is(err, executions.ErrUnknownExecution) {
+			return InvalidMessage(err)
+		}
+		return fmt.Errorf("persist action result: %w", err)
+	}
+	return (ArtifactConsumer{Store: c.Artifacts}).Consume(ctx, message)
+}
+
+func (c CommandResultConsumer) replyPendingAction(command messages.Message, message messages.Message, resultErr error) {
+	pending, ok := c.State.Pending[command.ID]
+	if !ok || pending.AgentID != command.AgentID || (pending.OperationID != command.OperationID || pending.TaskID != command.TaskID) || pending.Expected != controllerevents.ActionSucceeded {
+		return
+	}
+	delete(c.State.Pending, command.ID)
+	pending.Reply <- state.CommandReply{Message: message, Err: resultErr}
 }
 
 func (c CommandResultConsumer) observeActionCompletion(ctx context.Context, message messages.Message, receivedAt time.Time) error {
@@ -126,20 +148,7 @@ func (c CommandResultConsumer) observeActionCompletion(ctx context.Context, mess
 	if err != nil {
 		return fmt.Errorf("read agent inventory for result: %w", err)
 	}
-	// Result persistence remains valid even when its inventory observation is stale.
-	fresh, timestampErr := freshObservation(message.CreatedAt, receivedAt, c.State.HeartbeatTimeout)
-	if !fresh || timestampErr != nil || record.Status == agentmodel.AgentStopped || !message.CreatedAt.After(record.ObservedAt) ||
-		record.Work != nil && record.Work.CommandID != message.CorrelationID {
-		return nil
-	}
-	otherCommand := false
-	for commandID, pending := range c.State.Pending {
-		if commandID != message.CorrelationID && pending.AgentID == message.AgentID && pending.Expected == controllerevents.ActionSucceeded {
-			otherCommand = true
-			break
-		}
-	}
-	if otherCommand {
+	if !c.completesCurrentWork(record, message, receivedAt) {
 		return nil
 	}
 	if record.Status != agentmodel.AgentStopRequested {
@@ -156,4 +165,21 @@ func (c CommandResultConsumer) observeActionCompletion(ctx context.Context, mess
 		c.State.Notify()
 	}
 	return nil
+}
+
+// completesCurrentWork reports whether a result is a fresh observation that
+// leaves the agent with no other action command in flight.
+func (c CommandResultConsumer) completesCurrentWork(record agentmodel.Agent, message messages.Message, receivedAt time.Time) bool {
+	// Result persistence remains valid even when its inventory observation is stale.
+	fresh, timestampErr := freshObservation(message.CreatedAt, receivedAt, c.State.HeartbeatTimeout)
+	if !fresh || timestampErr != nil || record.Status == agentmodel.AgentStopped || !message.CreatedAt.After(record.ObservedAt) ||
+		record.Work != nil && record.Work.CommandID != message.CorrelationID {
+		return false
+	}
+	for commandID, pending := range c.State.Pending {
+		if commandID != message.CorrelationID && pending.AgentID == message.AgentID && pending.Expected == controllerevents.ActionSucceeded {
+			return false
+		}
+	}
+	return true
 }

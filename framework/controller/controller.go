@@ -96,54 +96,14 @@ func NewController(ctx context.Context, bus comms.Bus, config ControllerConfig) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if config.Type == "" {
-		config.Type = messages.DefaultControllerType
-	}
-	if err := messages.ValidateControllerType(config.Type); err != nil {
+	if err := normalizeControllerIdentity(&config); err != nil {
 		return nil, err
 	}
-	if config.ID == "" {
-		var err error
-		config.ID, err = id.ControllerID(config.Type)
-		if err != nil {
-			return nil, err
-		}
+	if err := normalizeControllerLeases(&config); err != nil {
+		return nil, err
 	}
-	if kind, ok := id.RuntimeType(config.ID, id.Controller); !ok || kind != config.Type {
-		return nil, errors.New("controller ID must match its type and use <type>-controller-<8 lowercase hex characters>")
-	}
-	if config.HeartbeatTimeout < 0 {
-		return nil, errors.New("heartbeat timeout must not be negative")
-	}
-	if config.HeartbeatTimeout == 0 {
-		config.HeartbeatTimeout = DefaultHeartbeatTimeout
-	}
-	if config.LeaseSweepInterval < 0 {
-		return nil, errors.New("lease sweep interval must not be negative")
-	}
-	if config.LeaseSweepInterval == 0 {
-		config.LeaseSweepInterval = max(time.Millisecond, min(leases.DefaultSweepInterval, config.HeartbeatTimeout/3))
-	}
-	if config.ArtifactStore == nil {
-		return nil, errors.New("controller requires an artifact store")
-	}
-	if config.AgentStore == nil {
-		return nil, errors.New("controller requires an agent inventory store")
-	}
-	if config.ActionStore == nil {
-		return nil, errors.New("controller requires an action store")
-	}
-	if config.ExecutionStore == nil {
-		return nil, errors.New("controller requires an execution store")
-	}
-	if config.MissionStore == nil || config.OperationStore == nil || config.ReportStore == nil {
-		return nil, errors.New("controller requires mission, operation and report stores")
-	}
-	if (config.SecretStore == nil) != (config.SecretRequestStore == nil) {
-		return nil, errors.New("controller secret distribution requires both secret and request stores")
-	}
-	if config.SecretDecryptor != nil && config.SecretStore == nil {
-		return nil, errors.New("controller secret decryption requires secret and request stores")
+	if err := validateControllerStores(config); err != nil {
+		return nil, err
 	}
 	if config.Logger == nil {
 		config.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -172,6 +132,67 @@ func NewController(ctx context.Context, bus comms.Bus, config ControllerConfig) 
 	}
 	c.start(workers...)
 	return c, nil
+}
+
+func normalizeControllerIdentity(config *ControllerConfig) error {
+	if config.Type == "" {
+		config.Type = messages.DefaultControllerType
+	}
+	if err := messages.ValidateControllerType(config.Type); err != nil {
+		return err
+	}
+	if config.ID == "" {
+		var err error
+		config.ID, err = id.ControllerID(config.Type)
+		if err != nil {
+			return err
+		}
+	}
+	if kind, ok := id.RuntimeType(config.ID, id.Controller); !ok || kind != config.Type {
+		return errors.New("controller ID must match its type and use <type>-controller-<8 lowercase hex characters>")
+	}
+	return nil
+}
+
+func normalizeControllerLeases(config *ControllerConfig) error {
+	if config.HeartbeatTimeout < 0 {
+		return errors.New("heartbeat timeout must not be negative")
+	}
+	if config.HeartbeatTimeout == 0 {
+		config.HeartbeatTimeout = DefaultHeartbeatTimeout
+	}
+	if config.LeaseSweepInterval < 0 {
+		return errors.New("lease sweep interval must not be negative")
+	}
+	if config.LeaseSweepInterval == 0 {
+		config.LeaseSweepInterval = max(time.Millisecond, min(leases.DefaultSweepInterval, config.HeartbeatTimeout/3))
+	}
+	return nil
+}
+
+func validateControllerStores(config ControllerConfig) error {
+	if config.ArtifactStore == nil {
+		return errors.New("controller requires an artifact store")
+	}
+	if config.AgentStore == nil {
+		return errors.New("controller requires an agent inventory store")
+	}
+	if config.ActionStore == nil {
+		return errors.New("controller requires an action store")
+	}
+	if config.ExecutionStore == nil {
+		return errors.New("controller requires an execution store")
+	}
+	if config.MissionStore == nil || config.OperationStore == nil || config.ReportStore == nil {
+		return errors.New("controller requires mission, operation and report stores")
+	}
+	if (config.SecretStore == nil) != (config.SecretRequestStore == nil) {
+		return errors.New("controller secret distribution requires both secret and request stores")
+	}
+	if config.SecretDecryptor != nil && config.SecretStore == nil {
+		return errors.New("controller secret decryption requires secret and request stores")
+	}
+	return nil
 }
 
 func (c *Controller) ID() string { return c.id }

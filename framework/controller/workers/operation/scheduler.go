@@ -51,27 +51,11 @@ func (r *Worker) dispatchQueued() {
 	if recheck {
 		r.unsettleQueued()
 	}
-	if view := schedulingView(records); !reflect.DeepEqual(view, r.inventory) {
-		// Readiness, capacity, actions or ownership changed: reassess everything.
-		r.inventory = view
-		for _, s := range r.states {
-			s.settled = false
-		}
-	}
+	r.observeInventory(records)
 	if !r.unsettled() {
 		return
 	}
-	pass := schedulingPass{records: records, used: map[string]int{}}
-	ids := make([]string, 0, len(r.states))
-	for id, s := range r.states {
-		ids = append(ids, id)
-		for _, task := range s.operation.Tasks {
-			if task.Status == operations.TaskRunning {
-				pass.used[task.AgentID]++
-			}
-		}
-	}
-	sort.Strings(ids)
+	pass, ids := r.newSchedulingPass(records)
 	for _, id := range ids {
 		s := r.states[id]
 		if s.settled {
@@ -83,6 +67,34 @@ func (r *Worker) dispatchQueued() {
 		}
 		s.settled = settled
 	}
+}
+
+// observeInventory unsettles every operation when the scheduling view changed.
+func (r *Worker) observeInventory(records []agentmodel.Agent) {
+	if view := schedulingView(records); !reflect.DeepEqual(view, r.inventory) {
+		// Readiness, capacity, actions or ownership changed: reassess everything.
+		r.inventory = view
+		for _, s := range r.states {
+			s.settled = false
+		}
+	}
+}
+
+// newSchedulingPass counts running tasks per agent and returns the operation
+// IDs in scheduling order.
+func (r *Worker) newSchedulingPass(records []agentmodel.Agent) (schedulingPass, []string) {
+	pass := schedulingPass{records: records, used: map[string]int{}}
+	ids := make([]string, 0, len(r.states))
+	for id, s := range r.states {
+		ids = append(ids, id)
+		for _, task := range s.operation.Tasks {
+			if task.Status == operations.TaskRunning {
+				pass.used[task.AgentID]++
+			}
+		}
+	}
+	sort.Strings(ids)
+	return pass, ids
 }
 
 // schedulingPass shares one inventory and session listing across a pass.
@@ -127,10 +139,7 @@ func (r *Worker) schedule(ctx context.Context, s *operationState, pass *scheduli
 		if task.Status != operations.TaskQueued || s.operation.BlockedByQuestion(task) {
 			continue
 		}
-		agentID, err := r.selectAgent(ctx, s.operation, task, pass)
-		if err != nil && r.ctx.Err() == nil {
-			r.logger.Warn("Agent selection failed", "operation_id", s.operation.ID, "task_id", task.ID, "selector", r.selector.Name(), "error", err)
-		}
+		agentID, err := r.selectTaskAgent(ctx, s, task, pass)
 		if ctx.Err() != nil {
 			return false
 		}
@@ -141,31 +150,50 @@ func (r *Worker) schedule(ctx context.Context, s *operationState, pass *scheduli
 		if agentID == "" {
 			continue
 		}
-
-		var next operations.Operation
-		var binding *sessions.Binding
-		if r.sessions != nil {
-			prepared, prepareErr := r.sessions.Prepare(ctx, runtimeSessions.Assignment{OperationID: s.operation.ID, TaskID: task.ID, Candidate: agentID, Timeout: r.taskTimeout})
-			err = prepareErr
-			next = prepared.Operation
-			binding = prepared.Binding
-		} else {
-			startedAt := time.Now().UTC()
-			next, err = r.store.DispatchTask(ctx, s.operation.ID, operations.TaskDispatch{TaskID: task.ID, AgentID: agentID, StartedAt: startedAt, DeadlineAt: startedAt.Add(r.taskTimeout)})
-		}
-
-		if err := r.acceptUpdate(s, next, err); err != nil {
+		if !r.startSelectedTask(ctx, s, task, agentID, pass) {
 			return false // Retry unsaved dispatch on the next tick.
 		}
-		task = s.operation.Tasks[taskIndex(&s.operation, task.ID)]
-		agentID = task.AgentID
-		pass.used[agentID]++
-		r.lastAgent = agentID
-		call := actionmodel.ActionCall{Session: binding, ActionName: task.ActionName, Input: append([]byte(nil), task.Input...), OperationID: task.OperationID, TaskID: task.ID}
-		r.workers++
-		go r.runTask(task, call)
 	}
 	return settled
+}
+
+// selectTaskAgent selects an agent for task, logging failures unless the
+// worker itself is closing.
+func (r *Worker) selectTaskAgent(ctx context.Context, s *operationState, task operations.Task, pass *schedulingPass) (string, error) {
+	agentID, err := r.selectAgent(ctx, s.operation, task, pass)
+	if err != nil && r.ctx.Err() == nil {
+		r.logger.Warn("Agent selection failed", "operation_id", s.operation.ID, "task_id", task.ID, "selector", r.selector.Name(), "error", err)
+	}
+	return agentID, err
+}
+
+// startSelectedTask saves the dispatch to the selected agent and starts the
+// task. It returns false when the dispatch was not saved.
+func (r *Worker) startSelectedTask(ctx context.Context, s *operationState, task operations.Task, agentID string, pass *schedulingPass) bool {
+	next, binding, err := r.saveTaskDispatch(ctx, s.operation.ID, task.ID, agentID)
+	if err := r.acceptUpdate(s, next, err); err != nil {
+		return false
+	}
+	task = s.operation.Tasks[taskIndex(&s.operation, task.ID)]
+	agentID = task.AgentID
+	pass.used[agentID]++
+	r.lastAgent = agentID
+	call := actionmodel.ActionCall{Session: binding, ActionName: task.ActionName, Input: append([]byte(nil), task.Input...), OperationID: task.OperationID, TaskID: task.ID}
+	r.workers++
+	go r.runTask(task, call)
+	return true
+}
+
+// saveTaskDispatch prepares the task's session binding when sessions are
+// configured, or dispatches it directly in the operation store otherwise.
+func (r *Worker) saveTaskDispatch(ctx context.Context, operationID, taskID, agentID string) (operations.Operation, *sessions.Binding, error) {
+	if r.sessions != nil {
+		prepared, err := r.sessions.Prepare(ctx, runtimeSessions.Assignment{OperationID: operationID, TaskID: taskID, Candidate: agentID, Timeout: r.taskTimeout})
+		return prepared.Operation, prepared.Binding, err
+	}
+	startedAt := time.Now().UTC()
+	next, err := r.store.DispatchTask(ctx, operationID, operations.TaskDispatch{TaskID: taskID, AgentID: agentID, StartedAt: startedAt, DeadlineAt: startedAt.Add(r.taskTimeout)})
+	return next, nil, err
 }
 
 func (r *Worker) unsettled() bool {
@@ -218,37 +246,15 @@ func (r *Worker) selectAgent(ctx context.Context, operation operations.Operation
 	if err != nil {
 		return "", err
 	}
-	records, used := pass.records, pass.used
+	records := pass.records
 	placement := operation.SessionPlacement(task, records, scopes)
 	if placement.Reason != "" {
 		return "", nil
 	}
 	owner := placement.OwnerAgentID
 	selection := AgentSelection{PreviousAgentID: r.lastAgent}
-	eligible := make(map[string]bool)
-	for _, record := range records {
-		if owner != "" && record.ID != owner {
-			continue
-		}
-		if task.Selector != nil && !task.Selector.Matches(record) {
-			continue
-		}
-		if record.Stale || record.Status != agentmodel.AgentReady || used[record.ID] >= r.capacity {
-			continue
-		}
-		for _, action := range record.Actions {
-			if action.Name != task.ActionName {
-				continue
-			}
-			if task.MatchesSessionMode(action.SessionMode) && operations.AssessAgentAction(record, action).Reason == "" {
-				eligible[record.ID] = true
-				selection.Candidates = append(selection.Candidates, AgentCandidate{
-					Agent: record.Clone(), RunningTasks: used[record.ID], Capacity: r.capacity,
-				})
-			}
-			break
-		}
-	}
+	var eligible map[string]bool
+	selection.Candidates, eligible = r.agentCandidates(task, owner, records, pass.used)
 	if len(selection.Candidates) == 0 {
 		return "", nil
 	}
@@ -267,4 +273,39 @@ func (r *Worker) selectAgent(ctx context.Context, operation operations.Operation
 		return "", errors.New("agent selector returned an ineligible agent")
 	}
 	return agentID, nil
+}
+
+// agentCandidates lists ready agents with spare capacity, in inventory order,
+// that match the task's owner, selector and action requirements.
+func (r *Worker) agentCandidates(task operations.Task, owner string, records []agentmodel.Agent, used map[string]int) ([]AgentCandidate, map[string]bool) {
+	var candidates []AgentCandidate
+	eligible := make(map[string]bool)
+	for _, record := range records {
+		if owner != "" && record.ID != owner {
+			continue
+		}
+		if task.Selector != nil && !task.Selector.Matches(record) {
+			continue
+		}
+		if record.Stale || record.Status != agentmodel.AgentReady || used[record.ID] >= r.capacity {
+			continue
+		}
+		if offersTaskAction(record, task) {
+			eligible[record.ID] = true
+			candidates = append(candidates, AgentCandidate{
+				Agent: record.Clone(), RunningTasks: used[record.ID], Capacity: r.capacity,
+			})
+		}
+	}
+	return candidates, eligible
+}
+
+// offersTaskAction judges only the agent's first action named like the task's.
+func offersTaskAction(record agentmodel.Agent, task operations.Task) bool {
+	for _, action := range record.Actions {
+		if action.Name == task.ActionName {
+			return task.MatchesSessionMode(action.SessionMode) && operations.AssessAgentAction(record, action).Reason == ""
+		}
+	}
+	return false
 }

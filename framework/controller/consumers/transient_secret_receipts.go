@@ -24,9 +24,7 @@ func (c *SecretEventConsumer) transientReceived(ctx context.Context, message mes
 	if err := record.Validate(); err != nil {
 		return err
 	}
-	if request.EffectiveType() != secrets.SecretTransient || request.AgentID != message.AgentID ||
-		request.OperationID != message.OperationID || request.TaskID != message.TaskID ||
-		message.CreatedAt.Before(request.RequestedAt) || !message.CreatedAt.Before(request.ExpiresAt) || message.CreatedAt.After(now.Add(maxAgentClockSkew)) {
+	if !receiptMatchesRequest(request, message, now) {
 		return InvalidMessage(errors.New("transient receipt does not match its request"))
 	}
 	if request.Status == secrets.Fulfilled && request.Fulfillment.DeliveryID == message.CorrelationID {
@@ -34,29 +32,11 @@ func (c *SecretEventConsumer) transientReceived(ctx context.Context, message mes
 		return secretTransitionError(c.Requests.FulfillTransient(ctx, request.ID, message.CorrelationID, now))
 	}
 	delivery := c.transient[request.ID]
-	if request.Status != secrets.Pending || delivery == nil || delivery.message.ID != message.CorrelationID ||
-		(delivery.message.OperationID != message.OperationID || delivery.message.TaskID != message.TaskID) || delivery.message.AgentID != message.AgentID || message.CreatedAt.Before(delivery.message.CreatedAt) ||
-		delivery.message.CorrelationID != request.ID || !delivery.message.ExpiresAt.Equal(request.ExpiresAt) {
+	if request.Status != secrets.Pending || delivery == nil || !receiptMatchesDelivery(request, delivery.message, message) {
 		return InvalidMessage(errors.New("transient receipt requires its exact held delivery"))
 	}
 	if delivery.receivedAt.IsZero() {
-		if !delivery.executionEnded {
-			if err := controllerevents.ValidateTransientSecretReceivedDelivery(message, delivery.message); err != nil {
-				return InvalidMessage(err)
-			}
-		}
-		if !now.Before(request.ExpiresAt) {
-			if err := c.endTransient(ctx, request, now); err != nil {
-				return err
-			}
-			return InvalidMessage(secrets.ErrRequestClosed)
-		}
-		// Receipt ends value retention even when persisting that fact is uncertain.
-		// Keep only envelope metadata to confirm the same receipt on retry.
-		clear(delivery.message.Payload)
-		delivery.message.Payload = nil
-		delivery.receivedAt = now
-		if _, err := c.transientClaim(ctx, request); err != nil {
+		if err := c.recordTransientReceipt(ctx, request, delivery, message, now); err != nil {
 			return err
 		}
 	}
@@ -64,6 +44,45 @@ func (c *SecretEventConsumer) transientReceived(ctx context.Context, message mes
 		return secretTransitionError(err)
 	}
 	c.discardTransient(request.ID)
+	return nil
+}
+
+func receiptMatchesRequest(request secrets.Request, message messages.Message, now time.Time) bool {
+	return request.EffectiveType() == secrets.SecretTransient && request.AgentID == message.AgentID &&
+		request.OperationID == message.OperationID && request.TaskID == message.TaskID &&
+		!message.CreatedAt.Before(request.RequestedAt) && message.CreatedAt.Before(request.ExpiresAt) && !message.CreatedAt.After(now.Add(maxAgentClockSkew))
+}
+
+// receiptMatchesDelivery reports whether a receipt acknowledges the exact
+// envelope held for the request.
+func receiptMatchesDelivery(request secrets.Request, held, message messages.Message) bool {
+	return held.ID == message.CorrelationID &&
+		(held.OperationID == message.OperationID && held.TaskID == message.TaskID) && held.AgentID == message.AgentID && !message.CreatedAt.Before(held.CreatedAt) &&
+		held.CorrelationID == request.ID && held.ExpiresAt.Equal(request.ExpiresAt)
+}
+
+// recordTransientReceipt marks the held delivery received before its
+// fulfillment is persisted.
+func (c *SecretEventConsumer) recordTransientReceipt(ctx context.Context, request secrets.Request, delivery *transientDelivery, message messages.Message, now time.Time) error {
+	if !delivery.executionEnded {
+		if err := controllerevents.ValidateTransientSecretReceivedDelivery(message, delivery.message); err != nil {
+			return InvalidMessage(err)
+		}
+	}
+	if !now.Before(request.ExpiresAt) {
+		if err := c.endTransient(ctx, request, now); err != nil {
+			return err
+		}
+		return InvalidMessage(secrets.ErrRequestClosed)
+	}
+	// Receipt ends value retention even when persisting that fact is uncertain.
+	// Keep only envelope metadata to confirm the same receipt on retry.
+	clear(delivery.message.Payload)
+	delivery.message.Payload = nil
+	delivery.receivedAt = now
+	if _, err := c.transientClaim(ctx, request); err != nil {
+		return err
+	}
 	return nil
 }
 

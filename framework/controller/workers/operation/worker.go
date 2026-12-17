@@ -130,17 +130,8 @@ func New(ctx context.Context, executor ActionExecutor, config Dependencies) (*Wo
 	if err != nil {
 		return nil, err
 	}
-	if config.OperationStore == nil {
-		return nil, errors.New("operation worker requires an operation store")
-	}
-	if config.MissionStore == nil {
-		return nil, errors.New("operation worker requires a mission store")
-	}
-	if config.ReportStore == nil {
-		return nil, errors.New("operation worker requires a report store")
-	}
-	if config.AgentCatalog == nil {
-		return nil, errors.New("operation worker requires an agent catalog")
+	if err := requireStores(config); err != nil {
+		return nil, err
 	}
 	if config.Capacity < 0 {
 		return nil, errors.New("capacity must not be negative")
@@ -162,4 +153,21 @@ func New(ctx context.Context, executor ActionExecutor, config Dependencies) (*Wo
 		return nil, err
 	}
 	return r, nil
+}
+
+// requireStores rejects dependencies missing a mandatory store or catalog.
+func requireStores(config Dependencies) error {
+	if config.OperationStore == nil {
+		return errors.New("operation worker requires an operation store")
+	}
+	if config.MissionStore == nil {
+		return errors.New("operation worker requires a mission store")
+	}
+	if config.ReportStore == nil {
+		return errors.New("operation worker requires a report store")
+	}
+	if config.AgentCatalog == nil {
+		return errors.New("operation worker requires an agent catalog")
+	}
+	return nil
 }
