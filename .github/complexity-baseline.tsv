@@ -31,18 +31,13 @@ gocognit	41	apps/playground/internal/ui/setup.go	(*Model).setupResult
 gocognit	35	apps/playground/internal/ui/transient_secrets.go	(*Model).transientResult
 gocognit	37	apps/playground/internal/ui/view.go	(*Model).View
 gocognit	35	apps/playground/internal/ui/view.go	(*Model).operationProgress
-gocognit	67	framework/agent/agent.go	(*Agent).work
 gocognit	38	framework/agent/environment/environment.go	(*Local).FindExecutable
 gocognit	35	framework/agent/secrets.go	(*secretRuntime).pending
 gocognit	39	framework/agent/secrets.go	(*secretRuntime).request
-gocognit	76	framework/agent/sessions.go	(*Agent).serveSessions
 gocognit	41	framework/controller/consumers/agent_event_consumer.go	(AgentEventConsumer).Consume
 gocognit	37	framework/controller/consumers/secret_event_consumer.go	(*SecretEventConsumer).deliver
-gocognit	42	framework/controller/workers/coordination/commands.go	(*Worker).dispatchCommand
 gocognit	32	framework/controller/workers/coordination/recovery.go	(*Worker).recoverAction
 gocognit	34	framework/controller/workers/session/controls.go	(*Worker).ResumeControls
-gocognit	40	framework/controller/workers/session/dispatch.go	(*Worker).Prepare
-gocognit	67	framework/controller/workers/session/observations.go	(*Worker).Observe
 gocognit	44	framework/controller/workers/sharing/results.go	(*Worker).forwardSharedResult
 gocognit	36	providers/fs/agents/agent_fs_store.go	(*AgentFsStore).DeleteExpired
 gocognit	40	providers/fs/comms/fs_ack.go	(*fsDelivery).settle
@@ -144,7 +139,6 @@ gocyclo	24	apps/playground/internal/ui/view.go	(*Model).operationProgress
 gocyclo	21	apps/playground/internal/ui/view.go	(*Model).refresh
 gocyclo	19	framework/agent/action/func.go	(*Func).Run
 gocyclo	16	framework/agent/agent.go	(*Agent).discoverActions
-gocyclo	35	framework/agent/agent.go	(*Agent).work
 gocyclo	24	framework/agent/agent.go	NewAgent
 gocyclo	28	framework/agent/environment/environment.go	(*Local).FindExecutable
 gocyclo	19	framework/agent/manifest/manifest.go	(Manifest).Validate
@@ -155,7 +149,6 @@ gocyclo	22	framework/agent/secrets.go	(*secretRuntime).install
 gocyclo	25	framework/agent/secrets.go	(*secretRuntime).pending
 gocyclo	35	framework/agent/secrets.go	(*secretRuntime).request
 gocyclo	22	framework/agent/sessions.go	(*Agent).prepareSession
-gocyclo	31	framework/agent/sessions.go	(*Agent).serveSessions
 gocyclo	25	framework/agent/transient_secrets.go	(*secretRuntime).receiveTransient
 gocyclo	25	framework/agent/transient_secrets.go	(*secretRuntime).requestTransient
 gocyclo	18	framework/comms/clients/agent/events/client.go	(Client).Publish
@@ -179,7 +172,6 @@ gocyclo	19	framework/controller/consumers/transient_secrets.go	(*SecretEventCons
 gocyclo	27	framework/controller/controller.go	NewController
 gocyclo	28	framework/controller/workers/command/worker.go	(*Worker).dispatch
 gocyclo	17	framework/controller/workers/coordination/commands.go	(*Worker).awaitClaimedAction
-gocyclo	29	framework/controller/workers/coordination/commands.go	(*Worker).dispatchCommand
 gocyclo	18	framework/controller/workers/coordination/recovery.go	(*Worker).executionResult
 gocyclo	27	framework/controller/workers/coordination/recovery.go	(*Worker).recoverAction
 gocyclo	18	framework/controller/workers/operation/scheduler.go	(*Worker).dispatchQueued
@@ -189,8 +181,6 @@ gocyclo	16	framework/controller/workers/operation/tasks.go	(*Worker).Assign
 gocyclo	16	framework/controller/workers/operation/worker.go	New
 gocyclo	22	framework/controller/workers/session/actions.go	(*Worker).prepareBinding
 gocyclo	18	framework/controller/workers/session/controls.go	(*Worker).ResumeControls
-gocyclo	33	framework/controller/workers/session/dispatch.go	(*Worker).Prepare
-gocyclo	33	framework/controller/workers/session/observations.go	(*Worker).Observe
 gocyclo	20	framework/controller/workers/sharing/batches.go	(*Worker).startBatch
 gocyclo	32	framework/controller/workers/sharing/decisions.go	(*Worker).forwardSharedDecision
 gocyclo	41	framework/controller/workers/sharing/results.go	(*Worker).forwardSharedResult

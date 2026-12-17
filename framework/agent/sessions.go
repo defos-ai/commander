@@ -32,72 +32,99 @@ func (a *Agent) serveSessions(ctx context.Context, bus comms.Bus, publisher even
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			consumer := comms.Consumer{Subscription: sub, Logger: a.config.Logger}
-			if err := consumer.Consume(ctx, func(ctx context.Context, message messages.Message) error {
-				var request sessions.Control
-				err := message.Validate()
-				if err == nil && (message.AgentID != a.ID() || message.Type != agentcommands.ControlSession || (message.OperationID != "" || message.TaskID != "")) {
-					err = errors.New("invalid session control envelope")
-				}
-				if err == nil {
-					err = domain.Decode(message.Payload, &request)
-				}
-				if err == nil {
-					err = request.Validate()
-				}
-				if err == nil && request.Method == "abandon" {
-					err = errors.New("abandonment is controller-owned")
-				}
-				if err == nil && request.HasCreation() {
-					err = request.Claim().Validate()
-				}
-				if err == nil && request.OwnerAgentID != a.ID() {
-					err = errors.New("session owner mismatch")
-				}
-				if err == nil && !message.ExpiresAt.IsZero() && !time.Now().Before(message.ExpiresAt) {
-					err = errors.New("session control expired")
-				}
-				if err == nil {
-					bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
-					_, err = a.config.Sessions.Control(bounded, request)
-					cancel()
-				}
-				if err != nil {
-					reply, makeErr := messages.NewMessage(events.CommandFailed, a.ID(), events.CommandError{ErrorType: "session_control", Message: err.Error()})
-					if makeErr != nil {
-						return makeErr
-					}
-					reply.CorrelationID = message.ID
-					return publisher.Publish(ctx, reply)
-				}
-				return a.publishState(ctx, publisher, events.AgentUpdated, message.ID)
-			}); err != nil && ctx.Err() == nil {
-				stop(err)
-			}
+			a.consumeSessionControls(ctx, sub, publisher, stop)
 		}()
 		defer func() { cancel(); workers.Wait() }()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case _, ok := <-a.config.Sessions.Changes():
-				if !ok {
-					return
-				}
-				if err := a.publishState(ctx, publisher, events.AgentUpdated, ""); err != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					if errors.Is(err, comms.ErrClosed) {
-						stop(err)
-						return
-					}
-					a.config.Logger.Warn("session state announcement failed", "error_type", fmt.Sprintf("%T", err))
-				}
-			}
-		}
+		a.announceSessionChanges(ctx, publisher, stop)
 	}()
 	return done, nil
+}
+
+func (a *Agent) consumeSessionControls(ctx context.Context, sub comms.Subscription, publisher events.Client, stop context.CancelCauseFunc) {
+	consumer := comms.Consumer{Subscription: sub, Logger: a.config.Logger}
+	if err := consumer.Consume(ctx, func(ctx context.Context, message messages.Message) error {
+		return a.handleSessionControl(ctx, message, publisher)
+	}); err != nil && ctx.Err() == nil {
+		stop(err)
+	}
+}
+
+// handleSessionControl applies one control and replies with the agent state, or
+// with a command failure the controller correlates to the control message.
+func (a *Agent) handleSessionControl(ctx context.Context, message messages.Message, publisher events.Client) error {
+	request, err := a.decodeSessionControl(message)
+	if err == nil {
+		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err = a.config.Sessions.Control(bounded, request)
+		cancel()
+	}
+	if err != nil {
+		reply, makeErr := messages.NewMessage(events.CommandFailed, a.ID(), events.CommandError{ErrorType: "session_control", Message: err.Error()})
+		if makeErr != nil {
+			return makeErr
+		}
+		reply.CorrelationID = message.ID
+		return publisher.Publish(ctx, reply)
+	}
+	return a.publishState(ctx, publisher, events.AgentUpdated, message.ID)
+}
+
+// decodeSessionControl accepts only an unexpired, agent-addressed close or
+// verification control for a session this agent owns.
+func (a *Agent) decodeSessionControl(message messages.Message) (sessions.Control, error) {
+	var request sessions.Control
+	if err := message.Validate(); err != nil {
+		return request, err
+	}
+	if message.AgentID != a.ID() || message.Type != agentcommands.ControlSession || (message.OperationID != "" || message.TaskID != "") {
+		return request, errors.New("invalid session control envelope")
+	}
+	if err := domain.Decode(message.Payload, &request); err != nil {
+		return request, err
+	}
+	if err := request.Validate(); err != nil {
+		return request, err
+	}
+	if request.Method == "abandon" {
+		return request, errors.New("abandonment is controller-owned")
+	}
+	if request.HasCreation() {
+		if err := request.Claim().Validate(); err != nil {
+			return request, err
+		}
+	}
+	if request.OwnerAgentID != a.ID() {
+		return request, errors.New("session owner mismatch")
+	}
+	if !message.ExpiresAt.IsZero() && !time.Now().Before(message.ExpiresAt) {
+		return request, errors.New("session control expired")
+	}
+	return request, nil
+}
+
+// announceSessionChanges publishes agent state for each session change until
+// the changes end or ctx is cancelled. A closed bus stops the service.
+func (a *Agent) announceSessionChanges(ctx context.Context, publisher events.Client, stop context.CancelCauseFunc) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-a.config.Sessions.Changes():
+			if !ok {
+				return
+			}
+			if err := a.publishState(ctx, publisher, events.AgentUpdated, ""); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				if errors.Is(err, comms.ErrClosed) {
+					stop(err)
+					return
+				}
+				a.config.Logger.Warn("session state announcement failed", "error_type", fmt.Sprintf("%T", err))
+			}
+		}
+	}
 }
 
 // prepareSession validates framework ownership before action input validation or

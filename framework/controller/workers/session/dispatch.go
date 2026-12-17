@@ -10,6 +10,7 @@ import (
 	commands "github.com/defos-ai/commander/framework/comms/clients/agent/commands"
 	"github.com/defos-ai/commander/framework/comms/messages"
 	"github.com/defos-ai/commander/framework/domain/actions"
+	"github.com/defos-ai/commander/framework/domain/agents"
 	"github.com/defos-ai/commander/framework/domain/operations"
 	model "github.com/defos-ai/commander/framework/domain/sessions"
 	runtimeSessions "github.com/defos-ai/commander/framework/sessions"
@@ -31,60 +32,94 @@ func (w *Worker) Prepare(ctx context.Context, a runtimeSessions.Assignment) (run
 	if _, err := w.admit(ctx, task); err != nil {
 		return runtimeSessions.PreparedDispatch{}, err
 	}
-	scopes, err := w.store.List(ctx)
+	a.Candidate, err = w.placeCandidate(ctx, op, task, a.Candidate)
 	if err != nil {
 		return runtimeSessions.PreparedDispatch{}, err
 	}
+	if task.Status == operations.TaskQueued {
+		dispatched, err := w.dispatchQueuedTask(ctx, op, task, a)
+		if err != nil {
+			return dispatched, err
+		}
+		op, task = dispatched.Operation, dispatched.Task
+	}
+	if op.Status.Terminal() || task.Status != operations.TaskRunning || task.DeadlineAt == nil || !time.Now().Before(*task.DeadlineAt) {
+		return runtimeSessions.PreparedDispatch{}, operations.ErrOperationConflict
+	}
+	return w.claimDispatch(ctx, op, task)
+}
+
+// placeCandidate returns the agent that must run the task: its assigned agent,
+// else the candidate. That agent must satisfy session placement and be able to run it.
+func (w *Worker) placeCandidate(ctx context.Context, op operations.Operation, task operations.Task, candidate string) (string, error) {
+	scopes, err := w.store.List(ctx)
+	if err != nil {
+		return "", err
+	}
 	records, err := w.agents.List(ctx)
 	if err != nil {
-		return runtimeSessions.PreparedDispatch{}, err
+		return "", err
 	}
 	for i := range records {
 		records[i] = records[i].Snapshot(time.Now().UTC())
 	}
 	placement := op.SessionPlacement(task, records, scopes)
 	if placement.Reason != "" {
-		return runtimeSessions.PreparedDispatch{}, errors.New(placement.Reason)
+		return "", errors.New(placement.Reason)
 	}
 	if task.AgentID != "" {
-		a.Candidate = task.AgentID
+		candidate = task.AgentID
 	}
-	if placement.OwnerAgentID != "" && placement.OwnerAgentID != a.Candidate {
-		return runtimeSessions.PreparedDispatch{}, fmt.Errorf("placement_conflict: requires %s", placement.OwnerAgentID)
+	if placement.OwnerAgentID != "" && placement.OwnerAgentID != candidate {
+		return "", fmt.Errorf("placement_conflict: requires %s", placement.OwnerAgentID)
 	}
+	return candidate, candidateAvailable(task, records, candidate)
+}
+
+// candidateAvailable requires a live candidate whose matching ready action has a
+// compatible session mode; when several definitions match, the last one decides.
+func candidateAvailable(task operations.Task, records []agents.Agent, candidate string) error {
 	available := false
 	for _, record := range records {
-		if record.ID == a.Candidate && !record.Stale {
-			if task.Status == operations.TaskQueued && task.Selector != nil && !task.Selector.Matches(record) {
-				return runtimeSessions.PreparedDispatch{}, errors.New("agent_selector_mismatch")
-			}
-			for _, definition := range record.Actions {
-				if definition.Name == task.ActionName && operations.AssessAgentAction(record, definition).Reason == "" {
-					available = task.MatchesSessionMode(definition.SessionMode)
-				}
+		if record.ID != candidate || record.Stale {
+			continue
+		}
+		if task.Status == operations.TaskQueued && task.Selector != nil && !task.Selector.Matches(record) {
+			return errors.New("agent_selector_mismatch")
+		}
+		for _, definition := range record.Actions {
+			if definition.Name == task.ActionName && operations.AssessAgentAction(record, definition).Reason == "" {
+				available = task.MatchesSessionMode(definition.SessionMode)
 			}
 		}
 	}
 	if !available {
-		return runtimeSessions.PreparedDispatch{}, errors.New("owner_unavailable")
+		return errors.New("owner_unavailable")
 	}
-	if task.Status == operations.TaskQueued {
-		started := time.Now().UTC()
-		if a.Timeout <= 0 {
-			a.Timeout = operations.DefaultTaskTimeout
-		}
-		op, err = w.operations.DispatchTask(ctx, op.ID, operations.TaskDispatch{TaskID: task.ID, AgentID: a.Candidate, StartedAt: started, DeadlineAt: started.Add(a.Timeout)})
-		if err != nil {
-			return runtimeSessions.PreparedDispatch{Operation: op, Task: task}, err
-		}
-		task, err = w.operations.GetTask(ctx, op.ID, task.ID)
-		if err != nil {
-			return runtimeSessions.PreparedDispatch{Operation: op}, errors.Join(operations.ErrWriteUncertain, err)
-		}
+	return nil
+}
+
+// dispatchQueuedTask durably assigns a queued task to the candidate and rereads it.
+// On failure the returned dispatch carries what is known for reconciliation.
+func (w *Worker) dispatchQueuedTask(ctx context.Context, op operations.Operation, task operations.Task, a runtimeSessions.Assignment) (runtimeSessions.PreparedDispatch, error) {
+	started := time.Now().UTC()
+	if a.Timeout <= 0 {
+		a.Timeout = operations.DefaultTaskTimeout
 	}
-	if op.Status.Terminal() || task.Status != operations.TaskRunning || task.DeadlineAt == nil || !time.Now().Before(*task.DeadlineAt) {
-		return runtimeSessions.PreparedDispatch{}, operations.ErrOperationConflict
+	op, err := w.operations.DispatchTask(ctx, op.ID, operations.TaskDispatch{TaskID: task.ID, AgentID: a.Candidate, StartedAt: started, DeadlineAt: started.Add(a.Timeout)})
+	if err != nil {
+		return runtimeSessions.PreparedDispatch{Operation: op, Task: task}, err
 	}
+	task, err = w.operations.GetTask(ctx, op.ID, task.ID)
+	if err != nil {
+		return runtimeSessions.PreparedDispatch{Operation: op}, errors.Join(operations.ErrWriteUncertain, err)
+	}
+	return runtimeSessions.PreparedDispatch{Operation: op, Task: task}, nil
+}
+
+// claimDispatch prepares the session binding and claims the run command for a
+// task whose dispatch is already durable.
+func (w *Worker) claimDispatch(ctx context.Context, op operations.Operation, task operations.Task) (runtimeSessions.PreparedDispatch, error) {
 	// Dispatch is now durable. Any later failure requires reconciliation, even
 	// if the failing store reports a definite rejection. Never leave the operation worker
 	// believing this task is still queued or allow selection of another owner.

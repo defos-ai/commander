@@ -16,64 +16,105 @@ func (w *Worker) Observe(ctx context.Context, e runtimeSessions.Evidence) error 
 	}
 	defer w.unlock()
 	if e.OperationID != "" {
-		op, err := w.operations.Get(ctx, e.OperationID)
-		if err != nil {
+		if err := w.observeOperation(ctx, e.OperationID); err != nil {
 			return err
-		}
-		for _, task := range op.Tasks {
-			if task.SessionIntent == nil || task.SessionIntent.Error != "" {
-				continue
-			}
-			creator, err := w.admit(ctx, task)
-			if err != nil {
-				if errors.Is(err, model.ErrScopeReserved) {
-					continue
-				}
-				return err
-			}
-			if creator {
-				intent := task.SessionIntent
-				if task.AgentID != "" && w.bound[task.ID] != task.AgentID {
-					_, err := w.apply(ctx, model.Change{Kind: model.Bind, ScopeID: intent.ScopeID, ID: intent.ID, OwnerAgentID: task.AgentID,
-						CommandID: task.CommandID, OperationID: task.OperationID, TaskID: task.ID})
-					if err == nil {
-						w.bound[task.ID] = task.AgentID
-					}
-					if err != nil && !errors.Is(err, model.ErrSessionClosed) && !errors.Is(err, model.ErrSessionAbandoned) && !errors.Is(err, model.ErrSessionClosing) {
-						return err
-					}
-				} else if task.AgentID == "" && task.Status == operations.TaskCancelled {
-					_, err := w.apply(ctx, model.Change{Kind: model.CancelBeforeEffect, ScopeID: intent.ScopeID, ID: intent.ID, Control: &model.Control{RequestID: task.ID}})
-					if err != nil {
-						return err
-					}
-				}
-			}
-			if task.Result != nil && task.Result.Session != nil {
-				item := task.Result.Session
-				if item.ID != task.SessionIntent.ID || item.ScopeID != task.SessionIntent.ScopeID || item.OwnerAgentID != task.AgentID {
-					return model.ErrConflict
-				}
-				if err := w.observeResource(ctx, *item); err != nil {
-					return err
-				}
-			}
 		}
 	}
 	if e.AgentID != "" {
-		agent, err := w.agents.Get(ctx, e.AgentID)
-		if errors.Is(err, agents.ErrUnknownAgent) {
-			return nil
-		}
-		if err != nil {
+		return w.observeAgentInventory(ctx, e.AgentID)
+	}
+	return nil
+}
+
+func (w *Worker) observeOperation(ctx context.Context, operationID string) error {
+	op, err := w.operations.Get(ctx, operationID)
+	if err != nil {
+		return err
+	}
+	for _, task := range op.Tasks {
+		if err := w.observeTaskSession(ctx, task); err != nil {
 			return err
 		}
-		for _, item := range agent.Sessions {
-			// Unknown resources do not acquire framework scope ownership through inventory.
-			err := w.observeResource(ctx, item)
-			if err != nil && !errors.Is(err, model.ErrUnknownSession) && !errors.Is(err, model.ErrConflict) {
-				return err
-			}
+	}
+	return nil
+}
+
+// observeTaskSession settles a creating task's reservation, then observes the
+// session its result reports. Tasks whose scope another session holds are skipped.
+func (w *Worker) observeTaskSession(ctx context.Context, task operations.Task) error {
+	if task.SessionIntent == nil || task.SessionIntent.Error != "" {
+		return nil
+	}
+	creator, err := w.admit(ctx, task)
+	if errors.Is(err, model.ErrScopeReserved) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if creator {
+		if err := w.settleCreation(ctx, task); err != nil {
+			return err
+		}
+	}
+	return w.observeTaskResult(ctx, task)
+}
+
+// settleCreation binds a reserved session to the task's assigned agent, or
+// releases the reservation when the task was cancelled before assignment.
+func (w *Worker) settleCreation(ctx context.Context, task operations.Task) error {
+	intent := task.SessionIntent
+	switch {
+	case task.AgentID != "" && w.bound[task.ID] != task.AgentID:
+		return w.bindTaskOwner(ctx, task)
+	case task.AgentID == "" && task.Status == operations.TaskCancelled:
+		_, err := w.apply(ctx, model.Change{Kind: model.CancelBeforeEffect, ScopeID: intent.ScopeID, ID: intent.ID, Control: &model.Control{RequestID: task.ID}})
+		return err
+	}
+	return nil
+}
+
+// bindTaskOwner records the owner once; a session released meanwhile needs no binding.
+func (w *Worker) bindTaskOwner(ctx context.Context, task operations.Task) error {
+	intent := task.SessionIntent
+	_, err := w.apply(ctx, model.Change{Kind: model.Bind, ScopeID: intent.ScopeID, ID: intent.ID, OwnerAgentID: task.AgentID,
+		CommandID: task.CommandID, OperationID: task.OperationID, TaskID: task.ID})
+	if err == nil {
+		w.bound[task.ID] = task.AgentID
+		return nil
+	}
+	if errors.Is(err, model.ErrSessionClosed) || errors.Is(err, model.ErrSessionAbandoned) || errors.Is(err, model.ErrSessionClosing) {
+		return nil
+	}
+	return err
+}
+
+// observeTaskResult observes the session a task result reports, which must be
+// the task's own intended session owned by its agent.
+func (w *Worker) observeTaskResult(ctx context.Context, task operations.Task) error {
+	if task.Result == nil || task.Result.Session == nil {
+		return nil
+	}
+	item := task.Result.Session
+	if item.ID != task.SessionIntent.ID || item.ScopeID != task.SessionIntent.ScopeID || item.OwnerAgentID != task.AgentID {
+		return model.ErrConflict
+	}
+	return w.observeResource(ctx, *item)
+}
+
+func (w *Worker) observeAgentInventory(ctx context.Context, agentID string) error {
+	agent, err := w.agents.Get(ctx, agentID)
+	if errors.Is(err, agents.ErrUnknownAgent) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, item := range agent.Sessions {
+		// Unknown resources do not acquire framework scope ownership through inventory.
+		err := w.observeResource(ctx, item)
+		if err != nil && !errors.Is(err, model.ErrUnknownSession) && !errors.Is(err, model.ErrConflict) {
+			return err
 		}
 	}
 	return nil
