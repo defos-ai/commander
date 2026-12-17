@@ -89,44 +89,62 @@ func (w *Worker) startBatch(ctx context.Context, op operations.Operation, event 
 	if err := op.Mission.Policies.Validate(); err != nil {
 		return err
 	}
-	var members []operations.Task
-	for _, task := range op.Tasks {
-		if task.BatchID == event.BatchID && task.ParentTaskID == event.TaskID && task.OperationID == op.ID {
-			members = append(members, task)
-		}
-	}
+	members := batchMembers(op, event)
 	var forwardingErr error
 	for _, task := range op.Tasks {
 		if task.ID == event.TaskID || task.StartedAt.IsZero() || task.StartedAt.After(event.CreatedAt) ||
 			slices.ContainsFunc(members, func(member operations.Task) bool { return member.ID == task.ID }) {
 			continue
 		}
-		var taskIDs []string
-		for _, member := range members {
-			if sharesAction(op.Mission.Policies.Sharing, member.ActionName, task.ActionName) {
-				taskIDs = append(taskIDs, member.ID)
-			}
-		}
+		taskIDs := sharedMemberIDs(op.Mission.Policies.Sharing, members, task)
 		if len(taskIDs) == 0 {
 			continue
 		}
-		active, err := w.sharedRecipient(ctx, task)
+		notified, err := w.notifyBatchRecipient(ctx, op.ID, event, task, taskIDs)
 		if err != nil {
 			forwardingErr = errors.Join(forwardingErr, err)
 			continue
 		}
-		if !active {
-			continue
+		if notified {
+			group.recipients = append(group.recipients, batchRecipient{task: task.Clone(), taskIDs: taskIDs})
 		}
-		update := w.batchUpdate(op.ID, event, taskIDs)
-		if err := w.publishSharedUpdate(ctx, task, update); err != nil {
-			forwardingErr = errors.Join(forwardingErr, err)
-			continue
-		}
-		group.recipients = append(group.recipients, batchRecipient{task: task.Clone(), taskIDs: taskIDs})
 	}
 	w.batches[event.BatchID] = group
 	return forwardingErr
+}
+
+func batchMembers(op operations.Operation, event operations.Event) []operations.Task {
+	var members []operations.Task
+	for _, task := range op.Tasks {
+		if task.BatchID == event.BatchID && task.ParentTaskID == event.TaskID && task.OperationID == op.ID {
+			members = append(members, task)
+		}
+	}
+	return members
+}
+
+// sharedMemberIDs returns nil when no batch member's results route to task.
+func sharedMemberIDs(policy policies.SharingPolicy, members []operations.Task, task operations.Task) []string {
+	var taskIDs []string
+	for _, member := range members {
+		if sharesAction(policy, member.ActionName, task.ActionName) {
+			taskIDs = append(taskIDs, member.ID)
+		}
+	}
+	return taskIDs
+}
+
+// notifyBatchRecipient reports whether task was active and received the batch start.
+func (w *Worker) notifyBatchRecipient(ctx context.Context, operationID string, event operations.Event, task operations.Task, taskIDs []string) (bool, error) {
+	active, err := w.sharedRecipient(ctx, task)
+	if err != nil || !active {
+		return false, err
+	}
+	update := w.batchUpdate(operationID, event, taskIDs)
+	if err := w.publishSharedUpdate(ctx, task, update); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (w *Worker) finishBatch(ctx context.Context, op operations.Operation, event operations.Event) error {

@@ -90,32 +90,49 @@ func (w *Worker) prepareBinding(ctx context.Context, agentID, commandID string, 
 		}
 		return nil, nil
 	}
-	resolved := *intent
-	if resolved.Mode == model.Open {
-		if resolved.ScopeID == "" {
-			resolved.ScopeID = commandID
-		}
-		if resolved.ID == "" {
-			resolved.ID = commandID
-		}
-	}
+	resolved := resolveOpenIntent(*intent, commandID)
 	if err := resolved.Validate(); err != nil {
 		return nil, err
 	}
 	scope, err := w.store.Get(ctx, resolved.ScopeID)
-	if errors.Is(err, model.ErrUnknownSession) && resolved.Mode == model.Open && resolved.ID == commandID {
+	if errors.Is(err, model.ErrUnknownSession) && opensOwnSession(resolved, commandID) {
 		return w.bindCreation(ctx, agentID, commandID, call, resolved)
 	}
 	if err != nil {
 		return nil, err
 	}
 	record, err := scope.Find(resolved.ID)
-	if errors.Is(err, model.ErrUnknownSession) && resolved.Mode == model.Open && resolved.ID == commandID {
+	if errors.Is(err, model.ErrUnknownSession) && opensOwnSession(resolved, commandID) {
 		return w.bindCreation(ctx, agentID, commandID, call, resolved)
 	}
 	if err != nil {
 		return nil, err
 	}
+	return w.bindRecord(ctx, agentID, commandID, call, resolved, record)
+}
+
+// resolveOpenIntent names an opened session and its scope after the command
+// when the intent leaves them empty.
+func resolveOpenIntent(intent model.Intent, commandID string) model.Intent {
+	if intent.Mode == model.Open {
+		if intent.ScopeID == "" {
+			intent.ScopeID = commandID
+		}
+		if intent.ID == "" {
+			intent.ID = commandID
+		}
+	}
+	return intent
+}
+
+// opensOwnSession reports whether the intent opens the session named after commandID.
+func opensOwnSession(resolved model.Intent, commandID string) bool {
+	return resolved.Mode == model.Open && resolved.ID == commandID
+}
+
+// bindRecord binds the call to a saved session record: its own creation, or an
+// existing session owned by agentID.
+func (w *Worker) bindRecord(ctx context.Context, agentID, commandID string, call actions.ActionCall, resolved model.Intent, record model.Record) (*model.Binding, error) {
 	if record.CommandID == commandID {
 		if resolved.Mode != model.Open || !record.CreatedBy(commandID, call.OperationID, call.TaskID) {
 			return nil, model.ErrConflict

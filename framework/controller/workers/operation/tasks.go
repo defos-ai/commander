@@ -46,14 +46,7 @@ func (r *Worker) Assign(ctx context.Context, command commands.AssignTaskCommand)
 		}
 		task.Input = normalized.Input
 		task.SessionIntent = normalized.SessionIntent.Clone()
-		if task.SessionIntent != nil && task.SessionIntent.Mode == "open" {
-			if task.SessionIntent.ScopeID == "" {
-				task.SessionIntent.ScopeID = task.CommandID
-			}
-			if task.SessionIntent.ID == "" {
-				task.SessionIntent.ID = task.CommandID
-			}
-		}
+		defaultOpenedSession(&task)
 		if r.sessions != nil {
 			if err := r.sessions.CheckAdmission(ctx, task); err != nil {
 				return operations.Task{}, fmt.Errorf("%w: %w", domain.ErrInvalidInput, err)
@@ -70,6 +63,19 @@ func (r *Worker) Assign(ctx context.Context, command commands.AssignTaskCommand)
 		r.signalScheduler()
 		return s.operation.Clone().Tasks[taskIndex(&s.operation, task.ID)], nil
 	})
+}
+
+// defaultOpenedSession names a session the task opens after its command when
+// the intent leaves the scope or session ID empty.
+func defaultOpenedSession(task *operations.Task) {
+	if task.SessionIntent != nil && task.SessionIntent.Mode == "open" {
+		if task.SessionIntent.ScopeID == "" {
+			task.SessionIntent.ScopeID = task.CommandID
+		}
+		if task.SessionIntent.ID == "" {
+			task.SessionIntent.ID = task.CommandID
+		}
+	}
 }
 
 func assignmentSessionSource(operation operations.Operation, taskID string) (*operations.Task, error) {

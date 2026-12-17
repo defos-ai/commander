@@ -246,7 +246,7 @@ func (c *Worker) awaitClaimedAction(ctx context.Context, stored executions.Execu
 		return state.CommandReply{}, recoveryOutcomeError(err)
 	}
 	if stored.Command.ID != requested.ID || stored.Command.AgentID != requested.AgentID || (stored.Command.OperationID != requested.OperationID || stored.Command.TaskID != requested.TaskID) ||
-		original.ActionName != call.ActionName || (original.OperationID != call.OperationID || original.TaskID != call.TaskID) || !sameActionInput(original.Input, call.Input) || !matchesRequestedSession(call.Session, original.Session) {
+		!sameActionCall(original, call) {
 		return state.CommandReply{}, executions.ErrExecutionConflict
 	}
 	if stored.Result == nil {

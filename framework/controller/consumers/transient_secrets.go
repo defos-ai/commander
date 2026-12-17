@@ -97,40 +97,65 @@ func (c *SecretEventConsumer) ProvideTransient(ctx context.Context, requestID st
 	if err := record.Validate(); err != nil {
 		return err
 	}
+	now, err := c.openTransientRequest(ctx, request)
+	if err != nil {
+		return err
+	}
+	if err := c.acceptingTransientValue(ctx, request, now); err != nil {
+		return err
+	}
+	if err := c.holdTransientValue(requestID, request, value); err != nil {
+		return err
+	}
+	return c.deliverTransient(ctx, record, time.Now().UTC())
+}
+
+// openTransientRequest checks that a saved request still waits for a
+// transient value and returns the time of that check. A closed or expired
+// request discards any held value.
+func (c *SecretEventConsumer) openTransientRequest(ctx context.Context, request secrets.Request) (time.Time, error) {
 	if request.EffectiveType() != secrets.SecretTransient {
-		return secrets.ErrRequestConflict
+		return time.Time{}, secrets.ErrRequestConflict
 	}
 	if request.Status != secrets.Pending {
 		c.discardTransient(request.ID)
-		return secrets.ErrRequestClosed
+		return time.Time{}, secrets.ErrRequestClosed
 	}
 	now := time.Now().UTC()
 	if !now.Before(request.ExpiresAt) {
 		c.discardTransient(request.ID)
 		if err := c.Requests.Expire(ctx, request.ID, now); err != nil {
-			return err
+			return time.Time{}, err
 		}
-		return secrets.ErrRequestExpired
+		return time.Time{}, secrets.ErrRequestExpired
 	}
+	return now, nil
+}
+
+// acceptingTransientValue checks that the requesting execution can still
+// receive a value, ending the request when it cannot.
+func (c *SecretEventConsumer) acceptingTransientValue(ctx context.Context, request secrets.Request, now time.Time) error {
 	if awaiting, err := c.awaitTransientReceipt(ctx, request); err != nil {
 		return err
 	} else if awaiting {
 		return secrets.ErrRequestClosed
 	}
-	active, err := c.transientActive(ctx, request, now)
+	eligible, err := c.transientEligible(ctx, request, now)
 	if err != nil {
 		return err
 	}
-	allowed, err := c.allowed(ctx, request, now)
-	if err != nil {
-		return err
-	}
-	if !active || !allowed {
+	if !eligible {
 		if err := c.endTransient(ctx, request, now); err != nil {
 			return err
 		}
 		return secrets.ErrRequestClosed
 	}
+	return nil
+}
+
+// holdTransientValue retains the response for a request, or confirms that a
+// repeated value matches the one already held.
+func (c *SecretEventConsumer) holdTransientValue(requestID string, request secrets.Request, value []byte) error {
 	if delivery := c.transient[requestID]; delivery != nil {
 		if !delivery.receivedAt.IsZero() {
 			return secrets.ErrRequestClosed
@@ -144,17 +169,31 @@ func (c *SecretEventConsumer) ProvideTransient(ctx context.Context, requestID st
 		if !matches {
 			return secrets.ErrRequestConflict
 		}
-	} else {
-		message, err := agentevents.NewTransientSecretResponse(request, value, "")
-		if err != nil {
-			return err
-		}
-		if c.transient == nil {
-			c.transient = make(map[string]*transientDelivery)
-		}
-		c.transient[requestID] = &transientDelivery{message: message}
+		return nil
 	}
-	return c.deliverTransient(ctx, record, time.Now().UTC())
+	message, err := agentevents.NewTransientSecretResponse(request, value, "")
+	if err != nil {
+		return err
+	}
+	if c.transient == nil {
+		c.transient = make(map[string]*transientDelivery)
+	}
+	c.transient[requestID] = &transientDelivery{message: message}
+	return nil
+}
+
+// transientEligible reports whether the request's execution is active and its
+// agent still allowed. The allowance is read even when the execution is inactive.
+func (c *SecretEventConsumer) transientEligible(ctx context.Context, request secrets.Request, now time.Time) (bool, error) {
+	active, err := c.transientActive(ctx, request, now)
+	if err != nil {
+		return false, err
+	}
+	allowed, err := c.allowed(ctx, request, now)
+	if err != nil {
+		return false, err
+	}
+	return active && allowed, nil
 }
 
 func (c *SecretEventConsumer) deliverTransient(ctx context.Context, record secrets.RequestRecord, now time.Time) error {
@@ -163,22 +202,11 @@ func (c *SecretEventConsumer) deliverTransient(ctx context.Context, record secre
 	}
 	request := record.Request
 	if request.Status != secrets.Pending {
-		c.discardTransient(request.ID)
-		code := agentevents.TransientSecretInactive
-		if request.Status == secrets.RequestExpired {
-			code = agentevents.TransientSecretExpired
-		} else if request.Status == secrets.Cancelled {
-			code = agentevents.TransientSecretCancelled
-		}
-		return c.transientResponse(ctx, request, code)
+		return c.closedTransient(ctx, request)
 	}
 	delivery := c.transient[request.ID]
 	if delivery != nil && !delivery.receivedAt.IsZero() {
-		if err := c.Requests.FulfillTransient(ctx, request.ID, delivery.message.ID, delivery.receivedAt); err != nil {
-			return err
-		}
-		c.discardTransient(request.ID)
-		return nil
+		return c.fulfillReceivedTransient(ctx, request.ID, delivery)
 	}
 	if !now.Before(request.ExpiresAt) {
 		if err := c.endTransient(ctx, request, now); err != nil {
@@ -192,15 +220,11 @@ func (c *SecretEventConsumer) deliverTransient(ctx context.Context, record secre
 	if awaiting, err := c.awaitTransientReceipt(ctx, request); awaiting || err != nil {
 		return err
 	}
-	active, err := c.transientActive(ctx, request, now)
+	eligible, err := c.transientEligible(ctx, request, now)
 	if err != nil {
 		return err
 	}
-	allowed, err := c.allowed(ctx, request, now)
-	if err != nil {
-		return err
-	}
-	if !active || !allowed {
+	if !eligible {
 		if err := c.endTransient(ctx, request, now); err != nil {
 			return err
 		}
@@ -210,6 +234,27 @@ func (c *SecretEventConsumer) deliverTransient(ctx context.Context, record secre
 		return nil
 	}
 	return (agentevents.Client{Bus: c.Bus}).Publish(ctx, delivery.message)
+}
+
+// closedTransient discards any held value and tells the agent why its request
+// no longer waits.
+func (c *SecretEventConsumer) closedTransient(ctx context.Context, request secrets.Request) error {
+	c.discardTransient(request.ID)
+	code := agentevents.TransientSecretInactive
+	if request.Status == secrets.RequestExpired {
+		code = agentevents.TransientSecretExpired
+	} else if request.Status == secrets.Cancelled {
+		code = agentevents.TransientSecretCancelled
+	}
+	return c.transientResponse(ctx, request, code)
+}
+
+func (c *SecretEventConsumer) fulfillReceivedTransient(ctx context.Context, requestID string, delivery *transientDelivery) error {
+	if err := c.Requests.FulfillTransient(ctx, requestID, delivery.message.ID, delivery.receivedAt); err != nil {
+		return err
+	}
+	c.discardTransient(requestID)
+	return nil
 }
 
 func (c *SecretEventConsumer) awaitTransientReceipt(ctx context.Context, request secrets.Request) (bool, error) {

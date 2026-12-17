@@ -146,88 +146,124 @@ func (c *SecretEventConsumer) deliver(ctx context.Context, record secrets.Reques
 	if request.EffectiveType() == secrets.SecretTransient {
 		return c.deliverTransient(ctx, record, now)
 	}
+	if due, err := c.reusableDeliveryDue(ctx, request, now); !due {
+		return err
+	}
+	record, reserved, err := c.reserveDelivery(ctx, record, now)
+	if err != nil || !reserved {
+		return err
+	}
+	return c.sendDelivery(ctx, request, *record.Delivery)
+}
+
+// reusableDeliveryDue reports whether a reusable request should be delivered
+// now. When it is not, the error is the result of any expiry transition.
+func (c *SecretEventConsumer) reusableDeliveryDue(ctx context.Context, request secrets.Request, now time.Time) (bool, error) {
 	if request.Status != secrets.Pending {
-		return nil
+		return false, nil
 	}
 	if !now.Before(request.ExpiresAt) {
-		return c.Requests.Expire(ctx, request.ID, now)
+		return false, c.Requests.Expire(ctx, request.ID, now)
 	}
 	if request.EffectiveType() != secrets.SecretReusable || request.OperationID != "" {
-		return nil
+		return false, nil
 	}
 	if now.Before(request.RequestedAt) {
-		return nil
+		return false, nil
 	}
 	allowed, err := c.allowed(ctx, request, now)
 	if err != nil || !allowed {
-		return err
+		return false, err
+	}
+	return true, nil
+}
+
+// reserveDelivery returns the record with a delivery that still matches the
+// current secret, saving a new reservation when none exists. It reports false
+// when there is nothing to send; the error is then the result of any transition.
+func (c *SecretEventConsumer) reserveDelivery(ctx context.Context, record secrets.RequestRecord, now time.Time) (secrets.RequestRecord, bool, error) {
+	request := record.Request
+	secret, available, err := c.current(ctx, request.Key, now)
+	if err != nil {
+		return record, false, err
+	}
+	if record.Delivery != nil {
+		if !deliveryCurrent(*record.Delivery, secret, available, now) {
+			return record, false, c.Requests.Cancel(ctx, request.ID, now)
+		}
+		return record, true, nil
+	}
+	if !available {
+		return record, false, nil
+	}
+	deadline := request.ExpiresAt
+	if expires := secret.Metadata.ExpiresAt; !expires.IsZero() && expires.Before(deadline) {
+		deadline = expires
+	}
+	delivery := secrets.Delivery{
+		ID: id.MessageID(), RequestID: request.ID, AgentID: request.AgentID, Secret: secret,
+		CreatedAt: time.Now().UTC(), ExpiresAt: deadline,
+	}
+	next, err := record.WithDelivery(delivery)
+	if err != nil {
+		return record, false, c.reservationError(ctx, request, secret, err)
+	}
+	// An uncertain save stops processing. Recovery rereads the record before
+	// deciding whether the reserved delivery can be sent.
+	if err := c.Requests.SaveDelivery(ctx, delivery); err != nil {
+		return record, false, err
+	}
+	return next, true, nil
+}
+
+// reservationError explains a rejected reservation, treating expiry and an
+// unavailable value as ordinary outcomes rather than failures.
+func (c *SecretEventConsumer) reservationError(ctx context.Context, request secrets.Request, secret secrets.Secret, err error) error {
+	now := time.Now().UTC()
+	if !now.Before(request.ExpiresAt) {
+		return c.Requests.Expire(ctx, request.ID, now)
+	}
+	if secrets.AvailabilityAt(&secret.Metadata, now) != secrets.Available {
+		return nil
+	}
+	return err
+}
+
+// sendDelivery decrypts and publishes a reserved delivery. Storage and
+// decryption can take time, so it rechecks validity and the latest value
+// before sending; this is not a cross-store transaction with rotation.
+func (c *SecretEventConsumer) sendDelivery(ctx context.Context, request secrets.Request, delivery secrets.Delivery) error {
+	if c.Decryptor == nil {
+		return errors.New("secret delivery requires a decryptor")
+	}
+	value, err := c.Decryptor.Decrypt(delivery.Secret.Clone())
+	defer clear(value)
+	if err != nil {
+		return errors.New("cannot authenticate secret for delivery")
+	}
+	now := time.Now().UTC()
+	if !now.Before(request.ExpiresAt) {
+		return c.Requests.Expire(ctx, request.ID, now)
 	}
 	secret, available, err := c.current(ctx, request.Key, now)
 	if err != nil {
 		return err
 	}
-	if record.Delivery != nil {
-		metadata := record.Delivery.Secret.Metadata
-		if !available || metadata.ID != secret.Metadata.ID || metadata.Version != secret.Metadata.Version || !now.Before(record.Delivery.ExpiresAt) {
-			return c.Requests.Cancel(ctx, request.ID, now)
-		}
-	} else {
-		if !available {
-			return nil
-		}
-		deadline := request.ExpiresAt
-		if expires := secret.Metadata.ExpiresAt; !expires.IsZero() && expires.Before(deadline) {
-			deadline = expires
-		}
-		delivery := secrets.Delivery{
-			ID: id.MessageID(), RequestID: request.ID, AgentID: request.AgentID, Secret: secret,
-			CreatedAt: time.Now().UTC(), ExpiresAt: deadline,
-		}
-		next, err := record.WithDelivery(delivery)
-		if err != nil {
-			now = time.Now().UTC()
-			if !now.Before(request.ExpiresAt) {
-				return c.Requests.Expire(ctx, request.ID, now)
-			}
-			if secrets.AvailabilityAt(&secret.Metadata, now) != secrets.Available {
-				return nil
-			}
-			return err
-		}
-		// An uncertain save stops processing. Recovery rereads the record before
-		// deciding whether the reserved delivery can be sent.
-		if err := c.Requests.SaveDelivery(ctx, delivery); err != nil {
-			return err
-		}
-		record = next
-	}
-	if c.Decryptor == nil {
-		return errors.New("secret delivery requires a decryptor")
-	}
-	value, err := c.Decryptor.Decrypt(record.Delivery.Secret.Clone())
-	defer clear(value)
-	if err != nil {
-		return errors.New("cannot authenticate secret for delivery")
-	}
-	// Storage and decryption can take time. Recheck validity and the latest value
-	// before sending; this is not a cross-store transaction with rotation.
-	now = time.Now().UTC()
-	if !now.Before(request.ExpiresAt) {
-		return c.Requests.Expire(ctx, request.ID, now)
-	}
-	secret, available, err = c.current(ctx, request.Key, now)
-	if err != nil {
-		return err
-	}
-	metadata := record.Delivery.Secret.Metadata
-	if !available || metadata.ID != secret.Metadata.ID || metadata.Version != secret.Metadata.Version || !now.Before(record.Delivery.ExpiresAt) {
+	if !deliveryCurrent(delivery, secret, available, now) {
 		return c.Requests.Cancel(ctx, request.ID, now)
 	}
-	message, err := deliveryMessage(*record.Delivery, value)
+	message, err := deliveryMessage(delivery, value)
 	if err != nil {
 		return err
 	}
 	return (agentevents.Client{Bus: c.Bus}).Publish(ctx, message)
+}
+
+// deliveryCurrent reports whether a reserved delivery still carries the
+// available current secret version and has not expired.
+func deliveryCurrent(delivery secrets.Delivery, secret secrets.Secret, available bool, now time.Time) bool {
+	metadata := delivery.Secret.Metadata
+	return available && metadata.ID == secret.Metadata.ID && metadata.Version == secret.Metadata.Version && now.Before(delivery.ExpiresAt)
 }
 
 func (c *SecretEventConsumer) installed(ctx context.Context, message messages.Message) error {

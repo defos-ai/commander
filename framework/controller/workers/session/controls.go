@@ -129,14 +129,7 @@ func (w *Worker) ResumeControls(ctx context.Context) error {
 		return err
 	}
 
-	var requests []model.Record
-	for _, scope := range scopes {
-		for _, record := range scope.Records {
-			if record.Disposition == model.Closing && record.PendingControl != nil || record.Release != nil && record.Release.Reason == "abandoned" && (record.Observation == nil || record.Observation.State != "closed") {
-				requests = append(requests, record)
-			}
-		}
-	}
+	requests := retryableControls(scopes)
 	jobs := make(chan model.Record)
 	var workers sync.WaitGroup
 	for range min(4, len(requests)) {
@@ -144,21 +137,7 @@ func (w *Worker) ResumeControls(ctx context.Context) error {
 		go func() {
 			defer workers.Done()
 			for record := range jobs {
-				bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
-				if record.Disposition == model.Closing {
-					_, _ = w.Control(bounded, *record.PendingControl)
-				} else {
-					request := model.Control{Reference: record.Reference, Method: "close", RequestID: record.Release.RequestID,
-						CommandID: record.CommandID, OperationID: record.OperationID, TaskID: record.TaskID}
-					observation, err := w.remote.ControlSessionRemote(bounded, request)
-					if err == nil {
-						if err = w.lock(bounded); err == nil {
-							_ = w.observeResource(bounded, observation)
-							w.unlock()
-						}
-					}
-				}
-				cancel()
+				w.retryControl(ctx, record)
 			}
 		}()
 	}
@@ -175,4 +154,37 @@ func (w *Worker) ResumeControls(ctx context.Context) error {
 	workers.Wait()
 
 	return ctx.Err()
+}
+
+// retryableControls lists records with a saved close to retry or an abandoned
+// session whose closure has not been observed.
+func retryableControls(scopes []model.Scope) []model.Record {
+	var requests []model.Record
+	for _, scope := range scopes {
+		for _, record := range scope.Records {
+			if record.Disposition == model.Closing && record.PendingControl != nil || record.Release != nil && record.Release.Reason == "abandoned" && (record.Observation == nil || record.Observation.State != "closed") {
+				requests = append(requests, record)
+			}
+		}
+	}
+	return requests
+}
+
+// retryControl makes one bounded, best-effort retry and ignores its failure.
+func (w *Worker) retryControl(ctx context.Context, record model.Record) {
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if record.Disposition == model.Closing {
+		_, _ = w.Control(bounded, *record.PendingControl)
+		return
+	}
+	request := model.Control{Reference: record.Reference, Method: "close", RequestID: record.Release.RequestID,
+		CommandID: record.CommandID, OperationID: record.OperationID, TaskID: record.TaskID}
+	observation, err := w.remote.ControlSessionRemote(bounded, request)
+	if err == nil {
+		if err = w.lock(bounded); err == nil {
+			_ = w.observeResource(bounded, observation)
+			w.unlock()
+		}
+	}
 }

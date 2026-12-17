@@ -219,85 +219,79 @@ func (c *Worker) dispatch(ctx context.Context, method string, params json.RawMes
 	case controllercommands.MethodProvideTransientSecret:
 		return struct{}{}, c.provideTransient(ctx, params)
 	case controllercommands.MethodControlSession:
-		var p sessions.Control
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		if err := p.Validate(); err != nil {
-			return nil, err
-		}
-		target, ok := c.controller.(controllercommands.SessionController)
-		if !ok {
-			return nil, errors.New("controller does not support sessions")
-		}
-		return target.ControlSession(ctx, p)
+		return decodeCall(ctx, params, c.controlSession)
 	case controllercommands.MethodDiscoverActions:
-		var p controllercommands.DiscoverActionsCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.controller.DiscoverActions(ctx, p.AgentID, p.Scope)
+		return decodeCall(ctx, params, c.discoverActions)
 	case controllercommands.MethodRunAction:
-		var p controllercommands.RunActionCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.controller.RunAction(ctx, p.AgentID, p.Call)
+		return decodeCall(ctx, params, c.runAction)
 	case controllercommands.MethodStopAgents:
-		var p controllercommands.StopAgentsCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.controller.StopAgents(ctx, p.Selector)
+		return decodeCall(ctx, params, c.stopAgents)
 	case controllercommands.MethodStartOperation:
-		var p controllercommands.StartOperationCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.operations.Start(ctx, p)
+		return decodeCall(ctx, params, func(ctx context.Context, p controllercommands.StartOperationCommand) (any, error) {
+			return c.operations.Start(ctx, p)
+		})
 	case controllercommands.MethodResolveContinuation:
-		var p controllercommands.ResolveContinuationCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.operations.Resolve(ctx, p)
+		return decodeCall(ctx, params, func(ctx context.Context, p controllercommands.ResolveContinuationCommand) (any, error) {
+			return c.operations.Resolve(ctx, p)
+		})
 	case controllercommands.MethodAssignTask:
-		var p controllercommands.AssignTaskCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.operations.Assign(ctx, p)
+		return decodeCall(ctx, params, func(ctx context.Context, p controllercommands.AssignTaskCommand) (any, error) {
+			return c.operations.Assign(ctx, p)
+		})
 	case controllercommands.MethodAskQuestion:
-		var p controllercommands.AskQuestionCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.operations.Ask(ctx, p)
+		return decodeCall(ctx, params, func(ctx context.Context, p controllercommands.AskQuestionCommand) (any, error) {
+			return c.operations.Ask(ctx, p)
+		})
 	case controllercommands.MethodAnswerQuestion:
-		var p controllercommands.AnswerQuestionCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.operations.Answer(ctx, p)
+		return decodeCall(ctx, params, func(ctx context.Context, p controllercommands.AnswerQuestionCommand) (any, error) {
+			return c.operations.Answer(ctx, p)
+		})
 	case controllercommands.MethodCompleteOperation:
-		var p controllercommands.CompleteOperationCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.operations.Complete(ctx, p)
+		return decodeCall(ctx, params, func(ctx context.Context, p controllercommands.CompleteOperationCommand) (any, error) {
+			return c.operations.Complete(ctx, p)
+		})
 	case controllercommands.MethodFailOperation:
-		var p controllercommands.FailOperationCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.operations.Fail(ctx, p)
+		return decodeCall(ctx, params, func(ctx context.Context, p controllercommands.FailOperationCommand) (any, error) {
+			return c.operations.Fail(ctx, p)
+		})
 	case controllercommands.MethodCancelOperation:
-		var p controllercommands.CancelOperationCommand
-		if err := domain.Decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.operations.Cancel(ctx, p)
+		return decodeCall(ctx, params, func(ctx context.Context, p controllercommands.CancelOperationCommand) (any, error) {
+			return c.operations.Cancel(ctx, p)
+		})
 	default:
 		return nil, fmt.Errorf("unknown controller request method %q", method)
 	}
+}
+
+// decodeCall returns an untyped nil value when decoding fails, so replies only
+// carry the typed result of a call that actually ran.
+func decodeCall[P, R any](ctx context.Context, params json.RawMessage, call func(context.Context, P) (R, error)) (any, error) {
+	var p P
+	if err := domain.Decode(params, &p); err != nil {
+		return nil, err
+	}
+	return call(ctx, p)
+}
+
+func (c *Worker) controlSession(ctx context.Context, p sessions.Control) (any, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	target, ok := c.controller.(controllercommands.SessionController)
+	if !ok {
+		return nil, errors.New("controller does not support sessions")
+	}
+	return target.ControlSession(ctx, p)
+}
+
+func (c *Worker) discoverActions(ctx context.Context, p controllercommands.DiscoverActionsCommand) (any, error) {
+	return c.controller.DiscoverActions(ctx, p.AgentID, p.Scope)
+}
+
+func (c *Worker) runAction(ctx context.Context, p controllercommands.RunActionCommand) (any, error) {
+	return c.controller.RunAction(ctx, p.AgentID, p.Call)
+}
+
+func (c *Worker) stopAgents(ctx context.Context, p controllercommands.StopAgentsCommand) (any, error) {
+	return c.controller.StopAgents(ctx, p.Selector)
 }

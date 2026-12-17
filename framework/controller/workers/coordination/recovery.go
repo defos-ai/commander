@@ -58,23 +58,11 @@ func (c *Worker) recoverAction(ctx context.Context, agentID, commandID string, c
 	delay := recoveryPollInitial
 	var unavailableSince time.Time
 	for {
-		// A completed result remains usable even after its agent disappears.
-		// Only inspect the lease after checking the durable execution record.
-		agent, err := c.Agent(ctx, agentID)
-		if err != nil && !errors.Is(err, agentmodel.ErrUnknownAgent) {
-			return actionmodel.ActionOutput{}, recoveryOutcomeError(err)
+		gone, err := c.recoveringAgentGone(ctx, agentID, &unavailableSince)
+		if err != nil {
+			return actionmodel.ActionOutput{}, err
 		}
-		available := err == nil && !agent.Stale && (agent.Status == agentmodel.AgentReady || agent.Status == agentmodel.AgentWorking || agent.Status == agentmodel.AgentStopRequested)
-		if available {
-			unavailableSince = time.Time{}
-		} else if unavailableSince.IsZero() {
-			unavailableSince = time.Now()
-		}
-		// A long controller outage can expire a surviving agent's inventory
-		// before its next heartbeat arrives. Give it one lease interval to
-		// announce itself again, bounded by the original task's deadline.
-		stopped := err == nil && agent.Status == agentmodel.AgentStopped
-		if stopped || (!available && time.Since(unavailableSince) >= c.state.HeartbeatTimeout) {
+		if gone {
 			// Completion and agent shutdown can race with the first read.
 			output, finished, err := c.executionResult(ctx, agentID, commandID, call)
 			if finished || err != nil {
@@ -82,27 +70,65 @@ func (c *Worker) recoverAction(ctx context.Context, agentID, commandID string, c
 			}
 			return actionmodel.ActionOutput{}, errors.Join(executions.ErrIndeterminate, agentmodel.ErrAgentNotRunning)
 		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-timer.C:
-			delay = min(2*delay, recoveryPollMax)
-		case <-saved:
-			timer.Stop()
-		case <-ctx.Done():
-			timer.Stop()
-			return actionmodel.ActionOutput{}, recoveryOutcomeError(ctx.Err())
+		delay, err = awaitRecoveryPoll(ctx, delay, saved)
+		if err != nil {
+			return actionmodel.ActionOutput{}, err
 		}
 		saved = c.state.ResultSaved()
-		completed, err := c.executionStore.Completed(ctx, agentID, commandID)
-		if err != nil && !errors.Is(err, executions.ErrUnknownExecution) {
-			return actionmodel.ActionOutput{}, recoveryOutcomeError(fmt.Errorf("read execution status: %w", err))
-		}
-		if completed {
-			if output, finished, err := c.executionResult(ctx, agentID, commandID, call); finished || err != nil {
-				return output, err
-			}
+		if output, finished, err := c.completedResult(ctx, agentID, commandID, call); finished || err != nil {
+			return output, err
 		}
 	}
+}
+
+// recoveringAgentGone reports whether the agent has stopped or stayed unavailable
+// for a full lease interval, tracking when it was first seen unavailable.
+func (c *Worker) recoveringAgentGone(ctx context.Context, agentID string, unavailableSince *time.Time) (bool, error) {
+	// A completed result remains usable even after its agent disappears.
+	// Only inspect the lease after checking the durable execution record.
+	agent, err := c.Agent(ctx, agentID)
+	if err != nil && !errors.Is(err, agentmodel.ErrUnknownAgent) {
+		return false, recoveryOutcomeError(err)
+	}
+	available := err == nil && !agent.Stale && (agent.Status == agentmodel.AgentReady || agent.Status == agentmodel.AgentWorking || agent.Status == agentmodel.AgentStopRequested)
+	if available {
+		*unavailableSince = time.Time{}
+	} else if unavailableSince.IsZero() {
+		*unavailableSince = time.Now()
+	}
+	// A long controller outage can expire a surviving agent's inventory
+	// before its next heartbeat arrives. Give it one lease interval to
+	// announce itself again, bounded by the original task's deadline.
+	stopped := err == nil && agent.Status == agentmodel.AgentStopped
+	return stopped || (!available && time.Since(*unavailableSince) >= c.state.HeartbeatTimeout), nil
+}
+
+// awaitRecoveryPoll waits for the poll delay, a saved result or cancellation,
+// and returns the delay for the next poll.
+func awaitRecoveryPoll(ctx context.Context, delay time.Duration, saved <-chan struct{}) (time.Duration, error) {
+	timer := time.NewTimer(delay)
+	select {
+	case <-timer.C:
+		return min(2*delay, recoveryPollMax), nil
+	case <-saved:
+		timer.Stop()
+		return delay, nil
+	case <-ctx.Done():
+		timer.Stop()
+		return delay, recoveryOutcomeError(ctx.Err())
+	}
+}
+
+// completedResult loads the outcome only once the execution reports completion.
+func (c *Worker) completedResult(ctx context.Context, agentID, commandID string, call actionmodel.ActionCall) (actionmodel.ActionOutput, bool, error) {
+	completed, err := c.executionStore.Completed(ctx, agentID, commandID)
+	if err != nil && !errors.Is(err, executions.ErrUnknownExecution) {
+		return actionmodel.ActionOutput{}, false, recoveryOutcomeError(fmt.Errorf("read execution status: %w", err))
+	}
+	if !completed {
+		return actionmodel.ActionOutput{}, false, nil
+	}
+	return c.executionResult(ctx, agentID, commandID, call)
 }
 
 func (c *Worker) executionResult(ctx context.Context, agentID, commandID string, call actionmodel.ActionCall) (actionmodel.ActionOutput, bool, error) {
@@ -117,14 +143,14 @@ func (c *Worker) executionResult(ctx context.Context, agentID, commandID string,
 		return actionmodel.ActionOutput{}, false, recoveryOutcomeError(fmt.Errorf("invalid execution outcome: %w", err))
 	}
 	command := record.Command
-	if command.ID != commandID || command.AgentID != agentID || command.Type != agentcommands.RunAction || (command.OperationID != call.OperationID || command.TaskID != call.TaskID) {
+	if !recoveredCommandMatches(command, agentID, commandID, call) {
 		return actionmodel.ActionOutput{}, false, recoveryOutcomeError(errors.New("stored command does not match the recovering task"))
 	}
 	var storedCall actionmodel.ActionCall
 	if err := domain.Decode(command.Payload, &storedCall); err != nil {
 		return actionmodel.ActionOutput{}, false, recoveryOutcomeError(err)
 	}
-	if storedCall.ActionName != call.ActionName || (storedCall.OperationID != call.OperationID || storedCall.TaskID != call.TaskID) || !sameActionInput(storedCall.Input, call.Input) || !matchesRequestedSession(call.Session, storedCall.Session) {
+	if !sameActionCall(storedCall, call) {
 		return actionmodel.ActionOutput{}, false, recoveryOutcomeError(errors.New("stored action request does not match the recovering task"))
 	}
 	if record.Result == nil {
@@ -136,6 +162,16 @@ func (c *Worker) executionResult(ctx context.Context, agentID, commandID string,
 		return output, true, err
 	}
 	return output, true, recoveryOutcomeError(err)
+}
+
+func recoveredCommandMatches(command messages.Message, agentID, commandID string, call actionmodel.ActionCall) bool {
+	return command.ID == commandID && command.AgentID == agentID && command.Type == agentcommands.RunAction && command.OperationID == call.OperationID && command.TaskID == call.TaskID
+}
+
+// sameActionCall reports whether a saved call requests the same action, task,
+// input and (when requested) session binding as call.
+func sameActionCall(stored, call actionmodel.ActionCall) bool {
+	return stored.ActionName == call.ActionName && stored.OperationID == call.OperationID && stored.TaskID == call.TaskID && sameActionInput(stored.Input, call.Input) && matchesRequestedSession(call.Session, stored.Session)
 }
 
 func (c *Worker) actionResult(ctx context.Context, message messages.Message, agentID, commandID string, call actionmodel.ActionCall) (actionmodel.ActionOutput, error) {
