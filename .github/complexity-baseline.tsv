@@ -31,12 +31,10 @@ gocognit	41	apps/playground/internal/ui/setup.go	(*Model).setupResult
 gocognit	35	apps/playground/internal/ui/transient_secrets.go	(*Model).transientResult
 gocognit	37	apps/playground/internal/ui/view.go	(*Model).View
 gocognit	35	apps/playground/internal/ui/view.go	(*Model).operationProgress
-gocognit	67	framework/agent/agent.go	(*Agent).work
 gocognit	38	framework/agent/environment/environment.go	(*Local).FindExecutable
 gocognit	35	framework/agent/secrets.go	(*secretRuntime).pending
 gocognit	39	framework/agent/secrets.go	(*secretRuntime).request
 gocognit	132	framework/agent/service.go	(*Agent).Serve
-gocognit	76	framework/agent/sessions.go	(*Agent).serveSessions
 gocognit	41	framework/controller/consumers/agent_event_consumer.go	(AgentEventConsumer).Consume
 gocognit	37	framework/controller/consumers/secret_event_consumer.go	(*SecretEventConsumer).deliver
 gocognit	32	framework/controller/workers/coordination/recovery.go	(*Worker).recoverAction
@@ -142,7 +140,6 @@ gocyclo	24	apps/playground/internal/ui/view.go	(*Model).operationProgress
 gocyclo	21	apps/playground/internal/ui/view.go	(*Model).refresh
 gocyclo	19	framework/agent/action/func.go	(*Func).Run
 gocyclo	16	framework/agent/agent.go	(*Agent).discoverActions
-gocyclo	35	framework/agent/agent.go	(*Agent).work
 gocyclo	24	framework/agent/agent.go	NewAgent
 gocyclo	28	framework/agent/environment/environment.go	(*Local).FindExecutable
 gocyclo	19	framework/agent/manifest/manifest.go	(Manifest).Validate
@@ -154,7 +151,6 @@ gocyclo	25	framework/agent/secrets.go	(*secretRuntime).pending
 gocyclo	35	framework/agent/secrets.go	(*secretRuntime).request
 gocyclo	61	framework/agent/service.go	(*Agent).Serve
 gocyclo	22	framework/agent/sessions.go	(*Agent).prepareSession
-gocyclo	31	framework/agent/sessions.go	(*Agent).serveSessions
 gocyclo	25	framework/agent/transient_secrets.go	(*secretRuntime).receiveTransient
 gocyclo	25	framework/agent/transient_secrets.go	(*secretRuntime).requestTransient
 gocyclo	18	framework/comms/clients/agent/events/client.go	(Client).Publish
