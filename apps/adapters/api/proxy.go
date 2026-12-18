@@ -40,63 +40,94 @@ func normalizeHostname(raw string) (string, error) {
 		return "", errors.New("invalid hostname")
 	}
 	for _, label := range strings.Split(labels, ".") {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+		if !validHostnameLabel(label) {
 			return "", errors.New("invalid hostname")
-		}
-		for _, character := range label {
-			if !(character >= 'a' && character <= 'z' || character >= '0' && character <= '9' || character == '-') {
-				return "", errors.New("invalid hostname")
-			}
 		}
 	}
 	return host, nil
 }
 
+// validHostnameLabel accepts a lowercase letter-digit-hyphen label of 1 to 63 bytes.
+func validHostnameLabel(label string) bool {
+	if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for _, character := range label {
+		if !(character >= 'a' && character <= 'z' || character >= '0' && character <= '9' || character == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func parseAuthority(raw string) (string, string, error) {
-	host, port := raw, ""
-	if strings.HasPrefix(raw, "[") {
-		end := strings.IndexByte(raw, ']')
-		if end < 0 {
-			return "", "", errors.New("invalid authority")
-		}
-		host = raw[1:end]
-		address, err := netip.ParseAddr(host)
-		if err != nil || !address.Is6() || address.Zone() != "" {
-			return "", "", errors.New("invalid authority")
-		}
-		if end+1 < len(raw) {
-			if raw[end+1] != ':' {
-				return "", "", errors.New("invalid authority")
-			}
-			port = raw[end+2:]
-			if port == "" {
-				return "", "", errors.New("invalid authority")
-			}
-		}
-	} else if strings.Contains(raw, ":") {
-		var err error
-		host, port, err = net.SplitHostPort(raw)
-		if err != nil || port == "" {
-			return "", "", errors.New("invalid authority")
-		}
+	host, port, err := splitAuthority(raw)
+	if err != nil {
+		return "", "", err
 	}
 	if port != "" {
-		for _, character := range port {
-			if character < '0' || character > '9' {
-				return "", "", errors.New("invalid authority")
-			}
+		if port, err = normalizePort(port); err != nil {
+			return "", "", err
 		}
-		number, err := strconv.Atoi(port)
-		if err != nil || number < 1 || number > 65535 {
-			return "", "", errors.New("invalid authority")
-		}
-		port = strconv.Itoa(number)
 	}
-	host, err := normalizeHostname(host)
+	host, err = normalizeHostname(host)
 	if err != nil {
 		return "", "", errors.New("invalid authority")
 	}
 	return host, port, nil
+}
+
+// splitAuthority separates the host from an optional port without normalizing either.
+func splitAuthority(raw string) (string, string, error) {
+	if strings.HasPrefix(raw, "[") {
+		return splitBracketedAuthority(raw)
+	}
+	if !strings.Contains(raw, ":") {
+		return raw, "", nil
+	}
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil || port == "" {
+		return "", "", errors.New("invalid authority")
+	}
+	return host, port, nil
+}
+
+// splitBracketedAuthority accepts "[IPv6]" with an optional nonempty ":port" suffix.
+func splitBracketedAuthority(raw string) (string, string, error) {
+	end := strings.IndexByte(raw, ']')
+	if end < 0 {
+		return "", "", errors.New("invalid authority")
+	}
+	host := raw[1:end]
+	address, err := netip.ParseAddr(host)
+	if err != nil || !address.Is6() || address.Zone() != "" {
+		return "", "", errors.New("invalid authority")
+	}
+	if end+1 == len(raw) {
+		return host, "", nil
+	}
+	if raw[end+1] != ':' {
+		return "", "", errors.New("invalid authority")
+	}
+	port := raw[end+2:]
+	if port == "" {
+		return "", "", errors.New("invalid authority")
+	}
+	return host, port, nil
+}
+
+// normalizePort accepts decimal digits for ports 1 to 65535 and drops leading zeros.
+func normalizePort(port string) (string, error) {
+	for _, character := range port {
+		if character < '0' || character > '9' {
+			return "", errors.New("invalid authority")
+		}
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 {
+		return "", errors.New("invalid authority")
+	}
+	return strconv.Itoa(number), nil
 }
 
 type proxyPolicy struct {
@@ -165,41 +196,60 @@ func (p proxyPolicy) origin(r *http.Request) (requestOrigin, error) {
 	if p.mode == "none" || !p.trusts(r.RemoteAddr) {
 		return origin, nil
 	}
-	var publicHost, publicScheme string
-	if p.mode == "forwarded" {
-		value, err := forwardedHeader(r, "Forwarded")
-		if err != nil {
-			return requestOrigin{}, err
-		}
-		if value != "" {
-			if err := validateForwardedParameters(value); err != nil {
-				return requestOrigin{}, err
-			}
-			_, parameters, err := mime.ParseMediaType("forwarded;" + value)
-			if err != nil {
-				return requestOrigin{}, errors.New("invalid forwarded header")
-			}
-			publicHost, publicScheme = parameters["host"], parameters["proto"]
-			if host, exists := parameters["host"]; exists && host == "" {
-				return requestOrigin{}, errors.New("invalid forwarded host")
-			}
-			if scheme, exists := parameters["proto"]; exists && scheme == "" {
-				return requestOrigin{}, errors.New("invalid forwarded protocol")
-			}
-		}
-	} else {
-		publicScheme, err = forwardedHeader(r, "X-Forwarded-Proto")
-		if err != nil {
-			return requestOrigin{}, err
-		}
-		if p.mode == "x-forwarded" {
-			publicHost, err = forwardedHeader(r, "X-Forwarded-Host")
-			if err != nil {
-				return requestOrigin{}, err
-			}
-		}
+	publicHost, publicScheme, err := p.forwardedOrigin(r)
+	if err != nil {
+		return requestOrigin{}, err
 	}
+	return withForwardedOrigin(origin, publicHost, publicScheme)
+}
+
+// forwardedOrigin reads the public host and scheme from the headers selected by
+// the policy mode. Empty values mean the proxy did not override them.
+func (p proxyPolicy) forwardedOrigin(r *http.Request) (string, string, error) {
+	if p.mode == "forwarded" {
+		return forwardedHeaderOrigin(r)
+	}
+	publicScheme, err := forwardedHeader(r, "X-Forwarded-Proto")
+	if err != nil {
+		return "", "", err
+	}
+	if p.mode != "x-forwarded" {
+		return "", publicScheme, nil
+	}
+	publicHost, err := forwardedHeader(r, "X-Forwarded-Host")
+	if err != nil {
+		return "", "", err
+	}
+	return publicHost, publicScheme, nil
+}
+
+func forwardedHeaderOrigin(r *http.Request) (string, string, error) {
+	value, err := forwardedHeader(r, "Forwarded")
+	if err != nil {
+		return "", "", err
+	}
+	if value == "" {
+		return "", "", nil
+	}
+	if err := validateForwardedParameters(value); err != nil {
+		return "", "", err
+	}
+	_, parameters, err := mime.ParseMediaType("forwarded;" + value)
+	if err != nil {
+		return "", "", errors.New("invalid forwarded header")
+	}
+	if host, exists := parameters["host"]; exists && host == "" {
+		return "", "", errors.New("invalid forwarded host")
+	}
+	if scheme, exists := parameters["proto"]; exists && scheme == "" {
+		return "", "", errors.New("invalid forwarded protocol")
+	}
+	return parameters["host"], parameters["proto"], nil
+}
+
+func withForwardedOrigin(origin requestOrigin, publicHost, publicScheme string) (requestOrigin, error) {
 	if publicHost != "" {
+		var err error
 		origin.host, origin.port, err = parseAuthority(publicHost)
 		if err != nil {
 			return requestOrigin{}, errors.New("invalid forwarded host")

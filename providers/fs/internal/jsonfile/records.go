@@ -141,18 +141,8 @@ func (r *Records) Update(ctx context.Context, mutate func(map[string]json.RawMes
 		if err != nil {
 			return err
 		}
-		records, err := r.readRecords(ctx, current.Records)
+		records, next, err := r.applyMutation(ctx, current.Records, mutate)
 		if err != nil {
-			return err
-		}
-		if err := mutate(records); err != nil {
-			return err
-		}
-		next, err := references(records)
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if exists && slices.Equal(current.Records, next) {
@@ -163,35 +153,61 @@ func (r *Records) Update(ctx context.Context, mutate func(map[string]json.RawMes
 			}
 			return nil
 		}
-		if current.Version == ^uint64(0) {
-			return errors.New("record manifest version exhausted")
-		}
-		if err := r.prepareDirectory(); err != nil {
-			return err
-		}
-		defer r.blobs.Close()
-		// Make the current manifest and blob directory durable before collecting
-		// older generations, including after a previous uncertain publication.
-		if err := syncRoot(r.manifest.root); err != nil {
-			return err
-		}
-		if err := r.collect(ctx, current.Records); err != nil {
-			return err
-		}
-		for _, ref := range next {
-			if err := r.stage(ctx, ref, records[ref.Name]); err != nil {
-				return err
-			}
-		}
-		if err := syncRoot(r.blobs); err != nil {
-			return err
-		}
-		manifest, err := json.Marshal([]recordManifest{{Version: current.Version + 1, Records: next}})
-		if err != nil {
-			return err
-		}
-		return r.manifest.write(ctx, append(manifest, '\n'))
+		return r.publish(ctx, current, next, records)
 	})
+}
+
+// applyMutation loads the committed record bodies, runs mutate on them and
+// returns the mutated bodies with their sorted references.
+func (r *Records) applyMutation(ctx context.Context, refs []recordRef, mutate func(map[string]json.RawMessage) error) (map[string]json.RawMessage, []recordRef, error) {
+	records, err := r.readRecords(ctx, refs)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := mutate(records); err != nil {
+		return nil, nil, err
+	}
+	next, err := references(records)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	return records, next, nil
+}
+
+// publish stages changed record bodies and then publishes the next manifest
+// version. The caller holds the manifest lock.
+func (r *Records) publish(ctx context.Context, current recordManifest, next []recordRef, records map[string]json.RawMessage) error {
+	if current.Version == ^uint64(0) {
+		return errors.New("record manifest version exhausted")
+	}
+	if err := r.prepareDirectory(); err != nil {
+		return err
+	}
+	defer r.blobs.Close()
+	// Make the current manifest and blob directory durable before collecting
+	// older generations, including after a previous uncertain publication.
+	if err := syncRoot(r.manifest.root); err != nil {
+		return err
+	}
+	if err := r.collect(ctx, current.Records); err != nil {
+		return err
+	}
+	for _, ref := range next {
+		if err := r.stage(ctx, ref, records[ref.Name]); err != nil {
+			return err
+		}
+	}
+	if err := syncRoot(r.blobs); err != nil {
+		return err
+	}
+	manifest, err := json.Marshal([]recordManifest{{Version: current.Version + 1, Records: next}})
+	if err != nil {
+		return err
+	}
+	return r.manifest.write(ctx, append(manifest, '\n'))
 }
 
 func (r *Records) prepareDirectory() error {

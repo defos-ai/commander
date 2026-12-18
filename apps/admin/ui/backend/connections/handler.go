@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -128,12 +129,7 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := readJSON(w, r, &input); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			fail(w, http.StatusRequestEntityTooLarge, "Connection details are too large.")
-		} else {
-			fail(w, http.StatusBadRequest, "Invalid connection details.")
-		}
+		failRequestBody(w, err, "Connection details are too large.", "Invalid connection details.")
 		return
 	}
 	target, err := normalizeBase(input.URL)
@@ -149,36 +145,12 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	value := &credentials{username: input.Username, password: input.Password}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	upstream, client := h.resolveTarget(target)
-	address, _, _ := endpoint(upstream, "/api/v1/missions")
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
-	if err != nil {
-		fail(w, http.StatusBadGateway, "Could not connect to this API.")
-		return
-	}
-	request.SetBasicAuth(value.username, value.password)
-	request.Header.Set("Accept", "application/json")
-	// resolveTarget returns a guarded client: apiDialer checks destination IPs
-	// before sending credentials, and newAPIClient disables redirects and proxies.
-	response, err := client.Do(request)
-	if err != nil {
-		if failUnsafeTarget(w, err) {
-			return
-		}
-		fail(w, http.StatusBadGateway, "Could not connect to this API.")
+	response, ok := h.sendCredentialCheck(ctx, w, target, value)
+	if !ok {
 		return
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		fail(w, http.StatusUnauthorized, "API credentials were not accepted.")
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	var missions struct {
-		Items []json.RawMessage `json:"items"`
-	}
-	if err != nil || response.StatusCode != http.StatusOK || json.Unmarshal(body, &missions) != nil || missions.Items == nil {
-		fail(w, http.StatusBadGateway, "API authentication could not be verified.")
+	if !verifiedCredentials(w, response) {
 		return
 	}
 	id, expires, err := h.sessions.save(sessionID(r), key, value)
@@ -188,6 +160,49 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	h.setCookie(w, r, id, expires)
 	writeJSON(w, Connection{URL: key, Username: value.username})
+}
+
+// sendCredentialCheck requests the mission list with value and writes the
+// failure response when no upstream response is available.
+func (h *Handler) sendCredentialCheck(ctx context.Context, w http.ResponseWriter, target *url.URL, value *credentials) (*http.Response, bool) {
+	upstream, client := h.resolveTarget(target)
+	address, _, _ := endpoint(upstream, "/api/v1/missions")
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
+	if err != nil {
+		fail(w, http.StatusBadGateway, "Could not connect to this API.")
+		return nil, false
+	}
+	request.SetBasicAuth(value.username, value.password)
+	request.Header.Set("Accept", "application/json")
+	// resolveTarget returns a guarded client: apiDialer checks destination IPs
+	// before sending credentials, and newAPIClient disables redirects and proxies.
+	response, err := client.Do(request)
+	if err != nil {
+		if failUnsafeTarget(w, err) {
+			return nil, false
+		}
+		fail(w, http.StatusBadGateway, "Could not connect to this API.")
+		return nil, false
+	}
+	return response, true
+}
+
+// verifiedCredentials requires an authenticated mission list and writes the
+// failure response otherwise.
+func verifiedCredentials(w http.ResponseWriter, response *http.Response) bool {
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		fail(w, http.StatusUnauthorized, "API credentials were not accepted.")
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	var missions struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err != nil || response.StatusCode != http.StatusOK || json.Unmarshal(body, &missions) != nil || missions.Items == nil {
+		fail(w, http.StatusBadGateway, "API authentication could not be verified.")
+		return false
+	}
+	return true
 }
 
 func (h *Handler) disconnect(w http.ResponseWriter, r *http.Request) {
@@ -242,6 +257,15 @@ func readJSON(w http.ResponseWriter, r *http.Request, value any) error {
 func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func failRequestBody(w http.ResponseWriter, err error, tooLargeMessage, invalidMessage string) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		fail(w, http.StatusRequestEntityTooLarge, tooLargeMessage)
+	} else {
+		fail(w, http.StatusBadRequest, invalidMessage)
+	}
 }
 
 func fail(w http.ResponseWriter, status int, message string) {

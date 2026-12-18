@@ -57,16 +57,34 @@ func NewHandler(config Config) (http.Handler, error) {
 	if err := config.Deployment.Validate(); err != nil {
 		return nil, err
 	}
-	if config.Operations == nil || config.MissionStore == nil || config.OperationStore == nil || config.ExecutionStore == nil ||
-		config.AgentStore == nil || config.ControllerStore == nil || config.ActionStore == nil || config.ReportStore == nil ||
-		config.ArtifactStore == nil || config.ArtifactFileStore == nil {
-		return nil, errors.New("API requires controller commands and mission, operation, execution, agent, controller, action, report, artifact metadata and artifact file stores")
+	if err := config.validateStores(); err != nil {
+		return nil, err
 	}
 	mux := http.NewServeMux()
 	about := config.Deployment.response()
 	mux.HandleFunc("GET /aboutz", func(w http.ResponseWriter, _ *http.Request) {
 		endpoints.WriteJSON(w, http.StatusOK, about)
 	})
+	registerResources(mux, config)
+	if config.SwaggerEnabled {
+		if err := registerDocumentation(mux); err != nil {
+			return nil, err
+		}
+	}
+	registerHealth(mux, config.MissionStore)
+	return security.protect(mux), nil
+}
+
+func (c Config) validateStores() error {
+	if c.Operations == nil || c.MissionStore == nil || c.OperationStore == nil || c.ExecutionStore == nil ||
+		c.AgentStore == nil || c.ControllerStore == nil || c.ActionStore == nil || c.ReportStore == nil ||
+		c.ArtifactStore == nil || c.ArtifactFileStore == nil {
+		return errors.New("API requires controller commands and mission, operation, execution, agent, controller, action, report, artifact metadata and artifact file stores")
+	}
+	return nil
+}
+
+func registerResources(mux *http.ServeMux, config Config) {
 	endpoints.RegisterMissions(mux, config.MissionStore)
 	endpoints.RegisterActions(mux, config.ActionStore)
 	agentendpoints.Register(mux, config.AgentStore)
@@ -81,11 +99,9 @@ func NewHandler(config Config) (http.Handler, error) {
 	if os.Getenv("ENV") == "tests" && config.TestCleaner != nil {
 		endpoints.RegisterTestCleanup(mux, config.TestCleaner)
 	}
-	if config.SwaggerEnabled {
-		if err := registerDocumentation(mux); err != nil {
-			return nil, err
-		}
-	}
+}
+
+func registerHealth(mux *http.ServeMux, store missions.MissionStore) {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeHealth(w, http.StatusOK, "ok")
 	})
@@ -94,13 +110,12 @@ func NewHandler(config Config) (http.Handler, error) {
 		defer cancel()
 		// The bus has no health-check contract. This probe checks the metadata
 		// database; it does not assert controller availability or file-store health.
-		if _, err := config.MissionStore.List(ctx); err != nil {
+		if _, err := store.List(ctx); err != nil {
 			writeHealth(w, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
 		writeHealth(w, http.StatusOK, "ok")
 	})
-	return security.protect(mux), nil
 }
 
 func writeHealth(w http.ResponseWriter, status int, value string) {

@@ -68,22 +68,12 @@ func (s *ArtifactFileFsStore) Put(ctx context.Context, artifactID string, source
 	}
 	defer os.Remove(output.Name())
 	defer output.Close()
-	if err := output.Chmod(0600); err != nil {
-		return artifacts.ArtifactFile{}, err
-	}
-	digest := sha256.New()
-	size, err := io.CopyBuffer(io.MultiWriter(output, digest), contextReader{ctx, reader}, make([]byte, 64*1024))
+	size, sum, err := fillPending(ctx, output, reader)
 	if err != nil {
 		return artifacts.ArtifactFile{}, err
 	}
-	if err := output.Sync(); err != nil {
-		return artifacts.ArtifactFile{}, err
-	}
-	if err := output.Close(); err != nil {
-		return artifacts.ArtifactFile{}, err
-	}
 	file := artifacts.ArtifactFile{ID: id.ArtifactFileID(), Name: source.Name,
-		MediaType: source.MediaType, Size: size, SHA256: hex.EncodeToString(digest.Sum(nil))}
+		MediaType: source.MediaType, Size: size, SHA256: sum}
 	if err := ctx.Err(); err != nil {
 		return artifacts.ArtifactFile{}, err
 	}
@@ -97,6 +87,26 @@ func (s *ArtifactFileFsStore) Put(ctx context.Context, artifactID string, source
 		return artifacts.ArtifactFile{}, err
 	}
 	return file, nil
+}
+
+// fillPending copies reader into the private pending file, then syncs and
+// closes it. The caller still owns removing the pending file.
+func fillPending(ctx context.Context, output *os.File, reader io.Reader) (int64, string, error) {
+	if err := output.Chmod(0600); err != nil {
+		return 0, "", err
+	}
+	digest := sha256.New()
+	size, err := io.CopyBuffer(io.MultiWriter(output, digest), contextReader{ctx, reader}, make([]byte, 64*1024))
+	if err != nil {
+		return 0, "", err
+	}
+	if err := output.Sync(); err != nil {
+		return 0, "", err
+	}
+	if err := output.Close(); err != nil {
+		return 0, "", err
+	}
+	return size, hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 func (s *ArtifactFileFsStore) Get(ctx context.Context, artifactID string, file artifacts.ArtifactFile) ([]byte, error) {

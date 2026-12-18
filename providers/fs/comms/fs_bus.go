@@ -302,8 +302,13 @@ func (s *fsSubscription) readNext(ctx context.Context) (messages.Message, bool, 
 	if state.Sequence == s.cursor {
 		return messages.Message{}, false, nil
 	}
-	sequence := s.cursor + 1
-	data, err = jsonfile.Read(ctx, fsMessagePath(s.topic.directory, sequence))
+	return s.readCommitted(ctx, s.cursor+1)
+}
+
+// readCommitted reads a message at or below the committed topic sequence and
+// checks that this subscription is one of its recipients.
+func (s *fsSubscription) readCommitted(ctx context.Context, sequence uint64) (messages.Message, bool, error) {
+	data, err := jsonfile.Read(ctx, fsMessagePath(s.topic.directory, sequence))
 	if err != nil {
 		return messages.Message{}, false, fmt.Errorf("read committed message %d: %w", sequence, err)
 	}

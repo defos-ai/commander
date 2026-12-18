@@ -42,83 +42,7 @@ func RegisterOpenAPI(paths, components map[string]any, options *jsonschema.ForOp
 		if err != nil {
 			return fmt.Errorf("describe API %s: %w", model.name, err)
 		}
-		switch model.name {
-		case "TaskSelector":
-			minimum := 1
-			schema.MinProperties = &minimum
-			schema.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
-			for _, property := range schema.Properties {
-				property.MinLength = &minimum
-			}
-			schema.Description = "Saved exact execution-hostname filter. The controller selects a ready agent providing the action with available capacity while preserving session ownership."
-		case "AgentReadiness":
-			schema.Properties["agent_type"].Description = "Registered agent type in this saved readiness snapshot."
-			schema.Properties["missing_requirements"].Description = "Missing prerequisites assessed on a live ready/working candidate. Entries with kind=secret identify declared shared secret names; agent_type identifies the requesting candidate, not a secret scope. Sensitive host configuration is separate. Stale or offline candidates report only their unavailability reason. Values and secret lease refresh requests are never included."
-		case "Preflight":
-			schema.Description = "Saved readiness for mission actions. Session requirements may restrict a task to its recorded owner. Capacity is assessed separately by the scheduler. Resolving a missing secret alone does not guarantee readiness when other requirements remain."
-		case "Continuation":
-			schema.Properties["status"].Enum = []any{"pending", "waiting", "resolved"}
-			schema.Properties["decision_by"].Enum = []any{"code", "model", "user"}
-		case "Task", "GraphTask":
-			schema.Properties["status"].Enum = []any{"queued", "running", "succeeded", "failed", "cancelled", "interrupted"}
-			if model.name == "Task" {
-				schema.Properties["selector"].ReadOnly = true
-				schema.Properties["selector"].Description = "Optional saved execution-hostname filter, distinct from the assigned agent_id. Same-action direct follow-ups inherit it; a later inventory change never retargets dispatched work."
-				schema.Properties["batch_id"].ReadOnly = true
-				schema.Properties["batch_id"].Format = "uuid"
-				schema.Properties["batch_id"].Description = "Stable identity of this task's direct-child aggregation batch. Retained across later continuation decisions and late outcomes; absent for work outside aggregation."
-				schema.Properties["agent_type"].Description = "Registered type of the assigned agent reporting this live execution wait; present only with missing_requirements."
-				schema.Properties["missing_requirements"].Description = "Current secret names reported by matching live running work before its saved deadline. Values are never included. These read-only requirements may change without updated_at changing; they neither alter mission preflight nor extend the task deadline."
-			}
-		case "Question":
-			schema.Properties["command_id"].Description = "Present for a question requested by a running action. Answering lets that same execution resume; do not assign replacement work."
-			schema.Properties["key"].Description = "Stable action question name within command_id; retries reuse the saved question and waiting deadline."
-			schema.Properties["fallback_at"].Description = "Earliest time a model may answer. Operators may answer immediately, and unanswered questions remain pending after this time."
-			schema.Properties["status"].Enum = []any{"pending", "answered"}
-			schema.Properties["answered_by"].Enum = []any{"operator", "model"}
-			schema.Properties["answered_by"].Description = "Answer origin assigned by the submitting adapter: operator for the HTTP API, model for MCP. Absent until an answer is saved."
-		case "OperationProgress":
-			schema.Description = "Read-only progress derived from this saved operation snapshot at one assessment time. Never persisted or used to infer agent idleness."
-			schema.Properties["task_counts"].Type = "object"
-			schema.Properties["task_counts"].Types = nil
-			schema.Properties["task_counts"].Description = "Counts by saved task status. Statuses with no tasks are omitted; an empty operation returns {}."
-			schema.Properties["finished_tasks"].Description = "Tasks with known outcomes: succeeded, failed or cancelled. Interrupted tasks remain unfinished even when finished_at is set."
-			schema.Properties["pending_decisions"].Description = "Pending model continuations; zero for terminal operations."
-			schema.Properties["pending_questions"].Description = "Pending unanswered questions, including after fallback_at; zero for terminal operations."
-			schema.Properties["settled"].Description = "True only when the operation is terminal and every saved task has a known finished outcome. Keep polling while false, including after cancellation or failure."
-		case "Operation", "Event", "OperationGraph":
-			schema.Properties["status"].Enum = []any{"planning", "running", "waiting", "completed", "failed", "cancelled"}
-			if model.name == "Event" {
-				schema.Properties["batch_id"].ReadOnly = true
-				schema.Properties["batch_id"].Format = "uuid"
-				schema.Properties["batch_id"].Description = "Aggregation batch identity on task.batch.started and task.batch.finished events; task_id names its parent task. Start records accepted membership before dispatch; finish records known producer outcomes, including failures or cancellations. Interrupted outcomes do not finish a batch."
-			}
-			if model.name == "Operation" {
-				schema.Properties["completion_draft"].ReadOnly = true
-				schema.Properties["completion_draft"].Description = "Final output submitted by a model under operator completion policy, awaiting explicit operator approval. No final report exists yet. An operator may review or edit it before completing through the existing completion API."
-				schema.Properties["completed_by"].Enum = []any{"operator", "model"}
-				schema.Properties["completed_by"].ReadOnly = true
-				schema.Properties["completed_by"].Description = "Origin of the accepted completion, assigned by the submitting adapter: operator for the HTTP API, model for MCP. Absent until completion is saved."
-			}
-		case "GraphNode":
-			schema.Properties["kind"].Enum = []any{"task", "artifact", "file"}
-			for _, variant := range []struct{ kind, model string }{{"task", "GraphTask"}, {"artifact", "GraphArtifact"}, {"file", "GraphFile"}} {
-				properties := map[string]*jsonschema.Schema{
-					"kind": {Enum: []any{variant.kind}},
-					"task": {Not: &jsonschema.Schema{}}, "artifact": {Not: &jsonschema.Schema{}}, "file": {Not: &jsonschema.Schema{}},
-				}
-				properties[variant.kind] = components[variant.model].(*jsonschema.Schema)
-				schema.OneOf = append(schema.OneOf, &jsonschema.Schema{Required: []string{variant.kind}, Properties: properties})
-			}
-		case "GraphEdge":
-			schema.Properties["kind"].Enum = []any{"parent_child", "produced", "contains"}
-		}
-		if model.name == "OperationGraph" {
-			for _, field := range []string{"nodes", "edges"} {
-				schema.Properties[field].Type = "array"
-				schema.Properties[field].Types = nil
-			}
-		}
+		describeOperationModel(schema, model.name, components)
 		components[model.name] = schema
 		options.TypeSchemas[model.typeOf] = schema
 	}
@@ -129,6 +53,112 @@ func RegisterOpenAPI(paths, components map[string]any, options *jsonschema.ForOp
 	openAPILogPaths(paths)
 	openAPICommandPaths(paths)
 	return nil
+}
+
+// describeOperationModel adds constraints and documentation that reflection cannot
+// derive. GraphNode references schemas registered earlier in components.
+func describeOperationModel(schema *jsonschema.Schema, name string, components map[string]any) {
+	switch name {
+	case "TaskSelector":
+		describeTaskSelectorSchema(schema)
+	case "AgentReadiness":
+		schema.Properties["agent_type"].Description = "Registered agent type in this saved readiness snapshot."
+		schema.Properties["missing_requirements"].Description = "Missing prerequisites assessed on a live ready/working candidate. Entries with kind=secret identify declared shared secret names; agent_type identifies the requesting candidate, not a secret scope. Sensitive host configuration is separate. Stale or offline candidates report only their unavailability reason. Values and secret lease refresh requests are never included."
+	case "Preflight":
+		schema.Description = "Saved readiness for mission actions. Session requirements may restrict a task to its recorded owner. Capacity is assessed separately by the scheduler. Resolving a missing secret alone does not guarantee readiness when other requirements remain."
+	case "Continuation":
+		schema.Properties["status"].Enum = []any{"pending", "waiting", "resolved"}
+		schema.Properties["decision_by"].Enum = []any{"code", "model", "user"}
+	case "Task", "GraphTask":
+		describeTaskSchema(schema, name)
+	case "Question":
+		describeQuestionSchema(schema)
+	case "OperationProgress":
+		describeOperationProgressSchema(schema)
+	case "Operation", "Event", "OperationGraph":
+		describeOperationStatusSchema(schema, name)
+	case "GraphNode":
+		describeGraphNodeSchema(schema, components)
+	case "GraphEdge":
+		schema.Properties["kind"].Enum = []any{"parent_child", "produced", "contains"}
+	}
+}
+
+func describeTaskSelectorSchema(schema *jsonschema.Schema) {
+	minimum := 1
+	schema.MinProperties = &minimum
+	schema.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
+	for _, property := range schema.Properties {
+		property.MinLength = &minimum
+	}
+	schema.Description = "Saved exact execution-hostname filter. The controller selects a ready agent providing the action with available capacity while preserving session ownership."
+}
+
+func describeTaskSchema(schema *jsonschema.Schema, name string) {
+	schema.Properties["status"].Enum = []any{"queued", "running", "succeeded", "failed", "cancelled", "interrupted"}
+	if name != "Task" {
+		return
+	}
+	schema.Properties["selector"].ReadOnly = true
+	schema.Properties["selector"].Description = "Optional saved execution-hostname filter, distinct from the assigned agent_id. Same-action direct follow-ups inherit it; a later inventory change never retargets dispatched work."
+	schema.Properties["batch_id"].ReadOnly = true
+	schema.Properties["batch_id"].Format = "uuid"
+	schema.Properties["batch_id"].Description = "Stable identity of this task's direct-child aggregation batch. Retained across later continuation decisions and late outcomes; absent for work outside aggregation."
+	schema.Properties["agent_type"].Description = "Registered type of the assigned agent reporting this live execution wait; present only with missing_requirements."
+	schema.Properties["missing_requirements"].Description = "Current secret names reported by matching live running work before its saved deadline. Values are never included. These read-only requirements may change without updated_at changing; they neither alter mission preflight nor extend the task deadline."
+}
+
+func describeQuestionSchema(schema *jsonschema.Schema) {
+	schema.Properties["command_id"].Description = "Present for a question requested by a running action. Answering lets that same execution resume; do not assign replacement work."
+	schema.Properties["key"].Description = "Stable action question name within command_id; retries reuse the saved question and waiting deadline."
+	schema.Properties["fallback_at"].Description = "Earliest time a model may answer. Operators may answer immediately, and unanswered questions remain pending after this time."
+	schema.Properties["status"].Enum = []any{"pending", "answered"}
+	schema.Properties["answered_by"].Enum = []any{"operator", "model"}
+	schema.Properties["answered_by"].Description = "Answer origin assigned by the submitting adapter: operator for the HTTP API, model for MCP. Absent until an answer is saved."
+}
+
+func describeOperationProgressSchema(schema *jsonschema.Schema) {
+	schema.Description = "Read-only progress derived from this saved operation snapshot at one assessment time. Never persisted or used to infer agent idleness."
+	schema.Properties["task_counts"].Type = "object"
+	schema.Properties["task_counts"].Types = nil
+	schema.Properties["task_counts"].Description = "Counts by saved task status. Statuses with no tasks are omitted; an empty operation returns {}."
+	schema.Properties["finished_tasks"].Description = "Tasks with known outcomes: succeeded, failed or cancelled. Interrupted tasks remain unfinished even when finished_at is set."
+	schema.Properties["pending_decisions"].Description = "Pending model continuations; zero for terminal operations."
+	schema.Properties["pending_questions"].Description = "Pending unanswered questions, including after fallback_at; zero for terminal operations."
+	schema.Properties["settled"].Description = "True only when the operation is terminal and every saved task has a known finished outcome. Keep polling while false, including after cancellation or failure."
+}
+
+func describeOperationStatusSchema(schema *jsonschema.Schema, name string) {
+	schema.Properties["status"].Enum = []any{"planning", "running", "waiting", "completed", "failed", "cancelled"}
+	switch name {
+	case "Event":
+		schema.Properties["batch_id"].ReadOnly = true
+		schema.Properties["batch_id"].Format = "uuid"
+		schema.Properties["batch_id"].Description = "Aggregation batch identity on task.batch.started and task.batch.finished events; task_id names its parent task. Start records accepted membership before dispatch; finish records known producer outcomes, including failures or cancellations. Interrupted outcomes do not finish a batch."
+	case "Operation":
+		schema.Properties["completion_draft"].ReadOnly = true
+		schema.Properties["completion_draft"].Description = "Final output submitted by a model under operator completion policy, awaiting explicit operator approval. No final report exists yet. An operator may review or edit it before completing through the existing completion API."
+		schema.Properties["completed_by"].Enum = []any{"operator", "model"}
+		schema.Properties["completed_by"].ReadOnly = true
+		schema.Properties["completed_by"].Description = "Origin of the accepted completion, assigned by the submitting adapter: operator for the HTTP API, model for MCP. Absent until completion is saved."
+	case "OperationGraph":
+		for _, field := range []string{"nodes", "edges"} {
+			schema.Properties[field].Type = "array"
+			schema.Properties[field].Types = nil
+		}
+	}
+}
+
+func describeGraphNodeSchema(schema *jsonschema.Schema, components map[string]any) {
+	schema.Properties["kind"].Enum = []any{"task", "artifact", "file"}
+	for _, variant := range []struct{ kind, model string }{{"task", "GraphTask"}, {"artifact", "GraphArtifact"}, {"file", "GraphFile"}} {
+		properties := map[string]*jsonschema.Schema{
+			"kind": {Enum: []any{variant.kind}},
+			"task": {Not: &jsonschema.Schema{}}, "artifact": {Not: &jsonschema.Schema{}}, "file": {Not: &jsonschema.Schema{}},
+		}
+		properties[variant.kind] = components[variant.model].(*jsonschema.Schema)
+		schema.OneOf = append(schema.OneOf, &jsonschema.Schema{Required: []string{variant.kind}, Properties: properties})
+	}
 }
 
 func openAPIOperationPaths(paths map[string]any) {

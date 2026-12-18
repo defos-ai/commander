@@ -64,99 +64,135 @@ func (s *AgentMongoStore) Upsert(ctx context.Context, record agentmodel.Agent) e
 		LastSeen: bsonvalue.NewTimestamp(record.LastSeen), LastHeartbeat: bsonvalue.NewTimestamp(record.LastHeartbeat),
 		LeaseExpiresAt: bsonvalue.NewTimestamp(record.LeaseExpiresAt), Stale: record.Stale,
 	}
-	filter := timestampBefore("observed_at", record.ObservedAt, false)
-	filter["_id"] = record.ID
-	update := observationUpdate(document)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if record.Status != agentmodel.AgentStopRequested {
-			fastFilter := timestampBefore("observed_at", record.ObservedAt, false)
-			fastFilter["_id"] = record.ID
-			if record.Status != agentmodel.AgentStopped {
-				fastFilter["stop_command_id"] = nil
-			}
-			_, err := s.database.Upsert(ctx, collection, fastFilter, update)
-			if !duplicateAgentID(err) {
-				return err
-			}
-		}
-		// A nonmatching observation attempts an insert with the existing _id.
-		// Read the winner before classifying that conflict: another writer may
-		// have inserted an older observation, or expiry may have removed it.
-		var saved agentDocument
-		if readErr := s.database.GetByID(ctx, collection, record.ID, &saved); readErr != nil {
-			if errors.Is(readErr, mongo.ErrNoDocuments) {
-				if record.Status == agentmodel.AgentStopRequested {
-					return errors.New("observation cannot request an agent stop")
-				}
-				continue
-			}
-			return readErr
-		}
-		observed, decodeErr := saved.ObservedAt.Decode()
-		if decodeErr != nil {
-			return fmt.Errorf("invalid stored agent %q observed_at: %w", saved.ID, decodeErr)
-		}
-		incoming := record.Clone()
-		if saved.StopCommandID != "" && incoming.Status != agentmodel.AgentStopped {
-			incoming.Status = agentmodel.AgentStopRequested
-		} else if incoming.Status == agentmodel.AgentStopRequested {
-			return errors.New("observation cannot request an agent stop")
-		}
-		if !observed.IsZero() && !record.ObservedAt.After(observed) {
-			current, decodeErr := saved.decode()
-			if decodeErr != nil {
-				return decodeErr
-			}
-			if saved.Expired || current.Status == agentmodel.AgentStopped ||
-				!record.ObservedAt.Equal(observed) || !record.LastHeartbeat.After(current.LastHeartbeat) ||
-				!reflect.DeepEqual(incoming.AgentSnapshot, current.AgentSnapshot) {
-				return agentmodel.ErrStaleObservation
-			}
-			// Renew liveness only for the same snapshot at an equal mark.
-			// Matching both clocks and receipt time prevents a writer from losing
-			// its newer heartbeat, lifecycle snapshot, or last-seen metadata.
-			renewal := saved
-			renewal.LastHeartbeat = bsonvalue.NewTimestamp(record.LastHeartbeat)
-			renewal.LeaseExpiresAt = bsonvalue.NewTimestamp(record.LeaseExpiresAt)
-			if record.LastSeen.After(current.LastSeen) {
-				renewal.LastSeen = bsonvalue.NewTimestamp(record.LastSeen)
-			}
-			renewal.Stale = false
-			renewFilter := bson.M{"_id": record.ID, "observed_at": saved.ObservedAt,
-				"last_heartbeat": saved.LastHeartbeat, "last_seen": saved.LastSeen,
-				"expired": bson.M{"$ne": true}, "status": bson.M{"$ne": agentmodel.AgentStopped}}
-			result, err := s.database.Update(ctx, collection, renewFilter, bson.M{"$set": bson.M{
-				"last_heartbeat": renewal.LastHeartbeat, "lease_expires_at": renewal.LeaseExpiresAt,
-				"last_seen": renewal.LastSeen, "stale": renewal.Stale,
-			}})
-			if err != nil {
-				return err
-			}
-			if result.MatchedCount != 0 {
-				return nil
-			}
-			continue
-		}
-		// The current observation is eligible. A conditional update avoids
-		// another insert race; if it disappeared or advanced, reconsider it.
-		normalized := document
-		normalized.Snapshot = incoming.AgentSnapshot
-		if saved.StopCommandID == "" {
-			filter["stop_command_id"] = nil
-		} else {
-			filter["stop_command_id"] = saved.StopCommandID
-		}
-		result, err := s.database.Update(ctx, collection, filter, observationUpdate(normalized))
-		if err != nil {
+		if done, err := s.upsertObservation(ctx, record, document); done {
 			return err
 		}
-		if result.MatchedCount != 0 {
-			return nil
+	}
+}
+
+// upsertObservation makes one attempt to store record. It reports false when
+// a concurrent writer changed the stored agent and the caller should retry.
+func (s *AgentMongoStore) upsertObservation(ctx context.Context, record agentmodel.Agent, document agentDocument) (bool, error) {
+	if record.Status != agentmodel.AgentStopRequested {
+		_, err := s.database.Upsert(ctx, collection, insertableObservationFilter(record), observationUpdate(document))
+		if !duplicateAgentID(err) {
+			return true, err
 		}
 	}
+	// A nonmatching observation attempts an insert with the existing _id.
+	// Read the winner before classifying that conflict: another writer may
+	// have inserted an older observation, or expiry may have removed it.
+	var saved agentDocument
+	if readErr := s.database.GetByID(ctx, collection, record.ID, &saved); readErr != nil {
+		if errors.Is(readErr, mongo.ErrNoDocuments) {
+			if record.Status == agentmodel.AgentStopRequested {
+				return true, errors.New("observation cannot request an agent stop")
+			}
+			return false, nil
+		}
+		return true, readErr
+	}
+	return s.applyObservation(ctx, record, document, saved)
+}
+
+// applyObservation stores record over saved, renewing an equal observation or
+// replacing an older one. It reports false when saved changed concurrently.
+func (s *AgentMongoStore) applyObservation(ctx context.Context, record agentmodel.Agent, document agentDocument, saved agentDocument) (bool, error) {
+	observed, decodeErr := saved.ObservedAt.Decode()
+	if decodeErr != nil {
+		return true, fmt.Errorf("invalid stored agent %q observed_at: %w", saved.ID, decodeErr)
+	}
+	incoming, err := incomingObservation(record, saved)
+	if err != nil {
+		return true, err
+	}
+	if !observed.IsZero() && !record.ObservedAt.After(observed) {
+		return s.renewObservation(ctx, record, incoming, saved, observed)
+	}
+	// The current observation is eligible. A conditional update avoids
+	// another insert race; if it disappeared or advanced, reconsider it.
+	normalized := document
+	normalized.Snapshot = incoming.AgentSnapshot
+	result, err := s.database.Update(ctx, collection, eligibleObservationFilter(record, saved), observationUpdate(normalized))
+	if err != nil {
+		return true, err
+	}
+	return result.MatchedCount != 0, nil
+}
+
+// incomingObservation keeps a pending stop request until the agent reports
+// that it stopped. Observations cannot request a stop themselves.
+func incomingObservation(record agentmodel.Agent, saved agentDocument) (agentmodel.Agent, error) {
+	incoming := record.Clone()
+	if saved.StopCommandID != "" && incoming.Status != agentmodel.AgentStopped {
+		incoming.Status = agentmodel.AgentStopRequested
+	} else if incoming.Status == agentmodel.AgentStopRequested {
+		return agentmodel.Agent{}, errors.New("observation cannot request an agent stop")
+	}
+	return incoming, nil
+}
+
+// renewObservation handles an observation that does not advance the stored
+// mark. It reports false when saved changed concurrently.
+func (s *AgentMongoStore) renewObservation(ctx context.Context, record, incoming agentmodel.Agent, saved agentDocument, observed time.Time) (bool, error) {
+	current, decodeErr := saved.decode()
+	if decodeErr != nil {
+		return true, decodeErr
+	}
+	if saved.Expired || current.Status == agentmodel.AgentStopped ||
+		!record.ObservedAt.Equal(observed) || !record.LastHeartbeat.After(current.LastHeartbeat) ||
+		!reflect.DeepEqual(incoming.AgentSnapshot, current.AgentSnapshot) {
+		return true, agentmodel.ErrStaleObservation
+	}
+	// Renew liveness only for the same snapshot at an equal mark.
+	// Matching both clocks and receipt time prevents a writer from losing
+	// its newer heartbeat, lifecycle snapshot, or last-seen metadata.
+	renewal := saved
+	renewal.LastHeartbeat = bsonvalue.NewTimestamp(record.LastHeartbeat)
+	renewal.LeaseExpiresAt = bsonvalue.NewTimestamp(record.LeaseExpiresAt)
+	if record.LastSeen.After(current.LastSeen) {
+		renewal.LastSeen = bsonvalue.NewTimestamp(record.LastSeen)
+	}
+	renewal.Stale = false
+	renewFilter := bson.M{"_id": record.ID, "observed_at": saved.ObservedAt,
+		"last_heartbeat": saved.LastHeartbeat, "last_seen": saved.LastSeen,
+		"expired": bson.M{"$ne": true}, "status": bson.M{"$ne": agentmodel.AgentStopped}}
+	result, err := s.database.Update(ctx, collection, renewFilter, bson.M{"$set": bson.M{
+		"last_heartbeat": renewal.LastHeartbeat, "lease_expires_at": renewal.LeaseExpiresAt,
+		"last_seen": renewal.LastSeen, "stale": renewal.Stale,
+	}})
+	if err != nil {
+		return true, err
+	}
+	return result.MatchedCount != 0, nil
+}
+
+// insertableObservationFilter matches an older observation without a pending
+// stop, or any older one for a stopped report. A miss inserts, which conflicts
+// on _id when the agent already exists.
+func insertableObservationFilter(record agentmodel.Agent) bson.M {
+	filter := timestampBefore("observed_at", record.ObservedAt, false)
+	filter["_id"] = record.ID
+	if record.Status != agentmodel.AgentStopped {
+		filter["stop_command_id"] = nil
+	}
+	return filter
+}
+
+// eligibleObservationFilter matches saved's older observation and its stop state.
+func eligibleObservationFilter(record agentmodel.Agent, saved agentDocument) bson.M {
+	filter := timestampBefore("observed_at", record.ObservedAt, false)
+	filter["_id"] = record.ID
+	if saved.StopCommandID == "" {
+		filter["stop_command_id"] = nil
+	} else {
+		filter["stop_command_id"] = saved.StopCommandID
+	}
+	return filter
 }
 
 func observationUpdate(document agentDocument) bson.M {

@@ -55,7 +55,6 @@ func (s *ReportFsStore) Put(ctx context.Context, report reports.Report) error {
 		return err
 	}
 	defer directory.Close()
-	name := report.ID + ".json"
 	if current, err := readReport(ctx, directory, report.ID); err == nil {
 		return sameReport(directory, current, data)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -71,32 +70,44 @@ func (s *ReportFsStore) Put(ctx context.Context, report reports.Report) error {
 	}
 	defer directory.Remove(temporary)
 	defer file.Close()
+	if err := writeReportFile(ctx, file, data); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := directory.Link(temporary, report.ID+".json"); err != nil {
+		return resolveLinkError(ctx, directory, report.ID, data, err)
+	}
+	// Publication has committed. A cancellation after this point must not turn
+	// a successfully persisted report into a cancellation failure. A failed sync
+	// may leave a report behind; an identical retry safely completes the sync.
+	return syncReportDirectory(directory)
+}
+
+// writeReportFile writes data to the pending file, then syncs and closes it.
+// The caller still owns removing the pending file.
+func writeReportFile(ctx context.Context, file *os.File, data []byte) error {
 	if _, err := io.Copy(file, reportContextReader{ctx, bytes.NewReader(data)}); err != nil {
 		return err
 	}
 	if err := file.Sync(); err != nil {
 		return err
 	}
-	if err := file.Close(); err != nil {
+	return file.Close()
+}
+
+// resolveLinkError accepts a report published concurrently under the same ID
+// only when it matches data.
+func resolveLinkError(ctx context.Context, directory *os.Root, reportID string, data []byte, err error) error {
+	if !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	current, err := readReport(ctx, directory, reportID)
+	if err != nil {
 		return err
 	}
-	if err := directory.Link(temporary, name); err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		current, err := readReport(ctx, directory, report.ID)
-		if err != nil {
-			return err
-		}
-		return sameReport(directory, current, data)
-	}
-	// Publication has committed. A cancellation after this point must not turn
-	// a successfully persisted report into a cancellation failure. A failed sync
-	// may leave a report behind; an identical retry safely completes the sync.
-	return syncReportDirectory(directory)
+	return sameReport(directory, current, data)
 }
 
 func (s *ReportFsStore) Get(ctx context.Context, reportID string) (reports.Report, error) {
@@ -122,18 +133,9 @@ func (s *ReportFsStore) Get(ctx context.Context, reportID string) (reports.Repor
 }
 
 func (s *ReportFsStore) directory(create bool) (*os.Root, error) {
-	info, err := os.Lstat(s.root)
-	if errors.Is(err, os.ErrNotExist) && create {
-		if err := os.MkdirAll(s.root, 0700); err != nil {
-			return nil, err
-		}
-		info, err = os.Lstat(s.root)
-	}
+	info, err := s.rootInfo(create)
 	if err != nil {
 		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, errors.New("report storage root must be a real directory")
 	}
 	root, err := os.OpenRoot(s.root)
 	if err != nil {
@@ -147,7 +149,34 @@ func (s *ReportFsStore) directory(create bool) (*os.Root, error) {
 	if !os.SameFile(info, opened) {
 		return nil, errors.New("report storage root changed while opening")
 	}
-	info, err = root.Lstat("reports")
+	info, err = reportsInfo(root, create)
+	if err != nil {
+		return nil, err
+	}
+	return openReports(root, info)
+}
+
+// rootInfo checks the storage root, creating it when requested.
+func (s *ReportFsStore) rootInfo(create bool) (os.FileInfo, error) {
+	info, err := os.Lstat(s.root)
+	if errors.Is(err, os.ErrNotExist) && create {
+		if err := os.MkdirAll(s.root, 0700); err != nil {
+			return nil, err
+		}
+		info, err = os.Lstat(s.root)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("report storage root must be a real directory")
+	}
+	return info, nil
+}
+
+// reportsInfo checks the reports directory below root, creating it when requested.
+func reportsInfo(root *os.Root, create bool) (os.FileInfo, error) {
+	info, err := root.Lstat("reports")
 	if errors.Is(err, os.ErrNotExist) && create {
 		if err := root.Mkdir("reports", 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return nil, err
@@ -160,11 +189,16 @@ func (s *ReportFsStore) directory(create bool) (*os.Root, error) {
 	if !info.IsDir() {
 		return nil, errors.New("reports path must be a real directory")
 	}
+	return info, nil
+}
+
+// openReports opens the reports directory checked as info.
+func openReports(root *os.Root, info os.FileInfo) (*os.Root, error) {
 	directory, err := root.OpenRoot("reports")
 	if err != nil {
 		return nil, err
 	}
-	opened, err = directory.Stat(".")
+	opened, err := directory.Stat(".")
 	if err == nil && !os.SameFile(info, opened) {
 		err = errors.New("reports directory changed while opening")
 	}
@@ -203,6 +237,18 @@ func readReport(ctx context.Context, directory *os.Root, reportID string) (repor
 	if err != nil {
 		return reports.Report{}, err
 	}
+	report, err := decodeReport(data, reportID)
+	if err != nil {
+		return reports.Report{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return reports.Report{}, err
+	}
+	return report, nil
+}
+
+// decodeReport parses one valid report saved under reportID.
+func decodeReport(data []byte, reportID string) (reports.Report, error) {
 	if !utf8.Valid(data) {
 		return reports.Report{}, errors.New("report file must contain valid UTF-8")
 	}
@@ -223,9 +269,6 @@ func readReport(ctx context.Context, directory *os.Root, reportID string) (repor
 	}
 	if report.ID != reportID {
 		return reports.Report{}, errors.New("report ID does not match its filename")
-	}
-	if err := ctx.Err(); err != nil {
-		return reports.Report{}, err
 	}
 	return report, nil
 }

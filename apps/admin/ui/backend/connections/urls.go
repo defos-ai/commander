@@ -70,34 +70,52 @@ func normalizedHostPort(host, port string) string {
 
 func normalizeBase(value string) (*url.URL, error) {
 	u, err := url.Parse(value)
-	if err != nil || len(value) > 8192 || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
-		u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-		strings.ContainsAny(u.Host+u.Path, "\\%\x00\r\n") {
+	if err != nil || !validBaseURL(u, value) {
 		return nil, errors.New("API URL must be HTTP(S) without credentials, query or fragment")
 	}
 	if u.Path != "" && path.Clean(u.Path) != strings.TrimSuffix(u.Path, "/") && u.Path != "/" {
 		return nil, errors.New("API URL path must not contain traversal")
 	}
-	hostname, port := strings.ToLower(u.Hostname()), u.Port()
-	if port != "" {
-		number, err := strconv.Atoi(port)
-		if err != nil || number < 0 || number > 65535 {
-			return nil, errors.New("API URL port must be an integer between 0 and 65535")
-		}
-		port = strconv.Itoa(number)
+	hostname := strings.ToLower(u.Hostname())
+	port, err := canonicalPort(u.Scheme, u.Port())
+	if err != nil {
+		return nil, err
 	}
-	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
-		port = ""
-	}
-	u.Host = hostname
-	if port != "" {
-		u.Host = net.JoinHostPort(hostname, port)
-	} else if strings.Contains(hostname, ":") {
-		u.Host = "[" + hostname + "]"
-	}
+	u.Host = joinHost(hostname, port)
 	u.RawPath = strings.TrimRight(u.EscapedPath(), "/")
 	u.Path, _ = url.PathUnescape(u.RawPath)
 	return u, nil
+}
+
+func validBaseURL(u *url.URL, value string) bool {
+	return len(value) <= 8192 && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" &&
+		u.User == nil && u.Opaque == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" &&
+		!strings.ContainsAny(u.Host+u.Path, "\\%\x00\r\n")
+}
+
+// canonicalPort strips leading zeros and the scheme's default port.
+func canonicalPort(scheme, port string) (string, error) {
+	if port != "" {
+		number, err := strconv.Atoi(port)
+		if err != nil || number < 0 || number > 65535 {
+			return "", errors.New("API URL port must be an integer between 0 and 65535")
+		}
+		port = strconv.Itoa(number)
+	}
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	return port, nil
+}
+
+func joinHost(hostname, port string) string {
+	if port != "" {
+		return net.JoinHostPort(hostname, port)
+	}
+	if strings.Contains(hostname, ":") {
+		return "[" + hostname + "]"
+	}
+	return hostname
 }
 
 func normalizeOrigin(value string) (string, error) {
@@ -117,9 +135,7 @@ func loopbackHost(host string) bool {
 
 func endpoint(base *url.URL, value string) (*url.URL, bool, error) {
 	u, err := url.Parse(value)
-	if err != nil || len(value) > 8192 || u.Scheme != "" || u.Host != "" || u.User != nil ||
-		u.Opaque != "" || u.Fragment != "" || !strings.HasPrefix(u.Path, "/") ||
-		strings.Contains(value, "\\") || strings.ContainsRune(u.Path, '\x00') {
+	if err != nil || !relativeAPIReference(u, value) {
 		return nil, false, errors.New("invalid API path")
 	}
 	if !missionNamePath(u) && (strings.ContainsAny(u.Path, "\\%") || path.Clean(u.Path) != u.Path) {
@@ -134,6 +150,13 @@ func endpoint(base *url.URL, value string) (*url.URL, bool, error) {
 	result.RawPath = base.EscapedPath() + u.EscapedPath()
 	result.RawQuery = u.RawQuery
 	return &result, public, nil
+}
+
+// relativeAPIReference accepts only an absolute path with an optional query.
+func relativeAPIReference(u *url.URL, value string) bool {
+	return len(value) <= 8192 && u.Scheme == "" && u.Host == "" && u.User == nil &&
+		u.Opaque == "" && u.Fragment == "" && strings.HasPrefix(u.Path, "/") &&
+		!strings.Contains(value, "\\") && !strings.ContainsRune(u.Path, '\x00')
 }
 
 func missionNamePath(u *url.URL) bool {

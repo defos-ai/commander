@@ -170,14 +170,10 @@ func ParseURL(rawURL string) (*url.URL, string, error) {
 	if err != nil {
 		return nil, "", errors.New("invalid S3 URL; expected s3://[access-key:secret-key@]bucket[/prefix]")
 	}
-	if value.User != nil {
-		key := value.User.Username()
-		secret, present := value.User.Password()
-		if !present || key == "" || secret == "" || strings.ContainsFunc(key, unicode.IsControl) || strings.ContainsFunc(secret, unicode.IsControl) {
-			return nil, "", errors.New("S3 URL credentials require a nonempty access key and secret key without control characters")
-		}
+	if value.User != nil && !validCredentials(value.User) {
+		return nil, "", errors.New("S3 URL credentials require a nonempty access key and secret key without control characters")
 	}
-	if value.Scheme != "s3" || value.Opaque != "" || value.RawQuery != "" || value.ForceQuery || strings.Contains(rawURL, "#") {
+	if !validURLShape(value, rawURL) {
 		return nil, "", errors.New("invalid S3 URL; expected s3://[access-key:secret-key@]bucket[/prefix] without query or fragment")
 	}
 	if !validBucket(value.Host) {
@@ -188,6 +184,17 @@ func ParseURL(rawURL string) (*url.URL, string, error) {
 		return nil, "", errors.New("S3 URL prefix must not contain empty, dot, or parent segments")
 	}
 	return value, prefix, nil
+}
+
+func validCredentials(user *url.Userinfo) bool {
+	key := user.Username()
+	secret, present := user.Password()
+	return present && key != "" && secret != "" && !strings.ContainsFunc(key, unicode.IsControl) && !strings.ContainsFunc(secret, unicode.IsControl)
+}
+
+// The fragment check uses the raw input because net/url strips it from value.
+func validURLShape(value *url.URL, rawURL string) bool {
+	return value.Scheme == "s3" && value.Opaque == "" && value.RawQuery == "" && !value.ForceQuery && !strings.Contains(rawURL, "#")
 }
 
 func escapePasswordSlashes(rawURL string) string {

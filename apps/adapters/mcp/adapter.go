@@ -86,13 +86,8 @@ type Config struct {
 }
 
 func NewServer(config Config) (*mcp.Server, error) {
-	if config.Operations == nil || config.AgentStore == nil ||
-		config.MissionStore == nil || config.OperationStore == nil || config.ExecutionStore == nil || config.ReportStore == nil ||
-		config.ArtifactStore == nil || config.ArtifactFileStore == nil || config.ActionStore == nil {
-		return nil, errors.New("MCP requires operation commands and inventory, mission, operation, execution, report, artifact metadata, artifact file and action stores")
-	}
-	if config.SourceClient == nil {
-		return nil, errors.New("MCP requires an agent source client")
+	if err := validateConfig(config); err != nil {
+		return nil, err
 	}
 	server := mcp.NewServer(&mcp.Implementation{
 		Name: "commander-mcp", Version: "0.9.2",
@@ -108,12 +103,38 @@ func NewServer(config Config) (*mcp.Server, error) {
 	if config.Logger != nil {
 		server.AddReceivingMiddleware(requestLogging(config.Logger))
 	}
+	addTestTools(server, config)
+	addActionTools(server, config)
+	addAgentInventoryTools(server, config)
+	addSourceTools(server, config)
+	addAgentCommands(server, config)
+	addArtifactResources(server, config)
+	addOperationTools(server, config)
+	return server, nil
+}
+
+func validateConfig(config Config) error {
+	if config.Operations == nil || config.AgentStore == nil ||
+		config.MissionStore == nil || config.OperationStore == nil || config.ExecutionStore == nil || config.ReportStore == nil ||
+		config.ArtifactStore == nil || config.ArtifactFileStore == nil || config.ActionStore == nil {
+		return errors.New("MCP requires operation commands and inventory, mission, operation, execution, report, artifact metadata, artifact file and action stores")
+	}
+	if config.SourceClient == nil {
+		return errors.New("MCP requires an agent source client")
+	}
+	return nil
+}
+
+func addTestTools(server *mcp.Server, config Config) {
 	if os.Getenv("ENV") == "tests" && config.TestCleaner != nil {
 		addTool(server, "clean_up_state", "Clear settled test operations, reports and artifacts. Keeps catalogs, agents, delivery records, bus and host memory. Active work must finish first.", emptySchema,
 			func(ctx context.Context, _ struct{}) (struct{}, error) {
 				return struct{}{}, frameworktesting.CleanContext(ctx, config.TestCleaner)
 			})
 	}
+}
+
+func addActionTools(server *mcp.Server, config Config) {
 	addTool(server, "list_actions", "List action names and descriptions. Use describe_action for schemas and list_agents for current availability.", emptySchema,
 		func(ctx context.Context, _ struct{}) (struct {
 			Actions []actionSummary `json:"actions"`
@@ -143,6 +164,9 @@ func NewServer(config Config) (*mcp.Server, error) {
 			}
 			return actionmodel.Action{}, fmt.Errorf("%w: %s on agent %s", actionmodel.ErrUnknownAction, request.ActionName, request.AgentID)
 		})
+}
+
+func addAgentInventoryTools(server *mcp.Server, config Config) {
 	addTool(server, "list_agents", "List agent IDs, reported package versions, responsibilities, current work, hosts, freshness and action readiness without schemas. Unreported versions are omitted. Expired leases are stale. Use describe_action for schemas or describe_agent for full details and dependency installation guidance.", emptySchema,
 		func(ctx context.Context, _ struct{}) (agentList, error) {
 			agents, err := config.AgentStore.List(ctx)
@@ -165,11 +189,6 @@ func NewServer(config Config) (*mcp.Server, error) {
 			}
 			return record.Snapshot(time.Now().UTC()), nil
 		})
-	addSourceTools(server, config)
-	addAgentCommands(server, config)
-	addArtifactResources(server, config)
-	addOperationTools(server, config)
-	return server, nil
 }
 
 func addTool[Input, Output any](server *mcp.Server, name, description, schema string, run func(context.Context, Input) (Output, error)) {

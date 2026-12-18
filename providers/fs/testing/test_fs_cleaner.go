@@ -123,16 +123,8 @@ func clearRecords(ctx context.Context, directory string, operationBlobs bool) er
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		name := entry.Name()
-		switch {
-		case strings.HasSuffix(name, ".json") && entry.Type().IsRegular():
-		case operationBlobs && strings.HasSuffix(name, ".json.records") && entry.IsDir():
-			// Interrupted creates can leave blobs without a published manifest.
-			name = strings.TrimSuffix(name, ".records")
-		default:
-			continue
-		}
-		if !id.Valid(strings.TrimSuffix(name, ".json")) || cleared[name] {
+		name, ok := recordManifestName(entry, operationBlobs)
+		if !ok || !id.Valid(strings.TrimSuffix(name, ".json")) || cleared[name] {
 			continue
 		}
 		path := filepath.Join(directory, name)
@@ -141,33 +133,55 @@ func clearRecords(ctx context.Context, directory string, operationBlobs bool) er
 			return err
 		}
 		if !operationBlobs {
-			// Keep the ID under the same metadata lock so delayed result
-			// redelivery cannot recreate an artifact after its bytes are removed.
-			data, err := json.Marshal([]struct {
-				ID          string `json:"id"`
-				TestDeleted bool   `json:"test_deleted"`
-			}{{ID: strings.TrimSuffix(name, ".json"), TestDeleted: true}})
-			if err != nil {
-				return err
-			}
-			if err := file.Update(ctx, func([]byte) ([]byte, error) { return data, nil }); err != nil {
+			if err := markTestDeleted(ctx, file, name); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := file.View(ctx, func([]byte) error {
-			// Unpublish the snapshot before removing its blobs, while keeping
-			// the writer's persistent lock in place.
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			return os.RemoveAll(path + ".records")
-		}); err != nil {
+		if err := removeSnapshot(ctx, file, path); err != nil {
 			return err
 		}
 		cleared[name] = true
 	}
 	return nil
+}
+
+// recordManifestName returns the manifest name that entry belongs to.
+func recordManifestName(entry os.DirEntry, operationBlobs bool) (string, bool) {
+	name := entry.Name()
+	switch {
+	case strings.HasSuffix(name, ".json") && entry.Type().IsRegular():
+		return name, true
+	case operationBlobs && strings.HasSuffix(name, ".json.records") && entry.IsDir():
+		// Interrupted creates can leave blobs without a published manifest.
+		return strings.TrimSuffix(name, ".records"), true
+	default:
+		return "", false
+	}
+}
+
+// markTestDeleted keeps the ID under the same metadata lock so delayed result
+// redelivery cannot recreate an artifact after its bytes are removed.
+func markTestDeleted(ctx context.Context, file *jsonfile.Collection, name string) error {
+	data, err := json.Marshal([]struct {
+		ID          string `json:"id"`
+		TestDeleted bool   `json:"test_deleted"`
+	}{{ID: strings.TrimSuffix(name, ".json"), TestDeleted: true}})
+	if err != nil {
+		return err
+	}
+	return file.Update(ctx, func([]byte) ([]byte, error) { return data, nil })
+}
+
+// removeSnapshot unpublishes the snapshot before removing its blobs, while
+// keeping the writer's persistent lock in place.
+func removeSnapshot(ctx context.Context, file *jsonfile.Collection, path string) error {
+	return file.View(ctx, func([]byte) error {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return os.RemoveAll(path + ".records")
+	})
 }
 
 func readDirectory(directory string) ([]os.DirEntry, error) {

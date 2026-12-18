@@ -100,33 +100,48 @@ func (s *AgentFsStore) Upsert(ctx context.Context, record agentmodel.Agent) erro
 		if err != nil && !errors.Is(err, agentmodel.ErrUnknownAgent) {
 			return err
 		}
-		if err == nil {
-			snapshot.StopCommandID, snapshot.StopRequestedAt = stored.StopCommandID, stored.StopRequestedAt
+		merged, err := mergeObservation(snapshot, stored, err == nil)
+		if err != nil {
+			return err
 		}
-		if snapshot.StopCommandID != "" && snapshot.Status != agentmodel.AgentStopped {
-			snapshot.Status = agentmodel.AgentStopRequested
-		} else if snapshot.Status == agentmodel.AgentStopRequested {
-			return errors.New("observation cannot request an agent stop")
-		}
-		if err == nil && !stored.ObservedAt.IsZero() && !snapshot.ObservedAt.After(stored.ObservedAt) {
-			if stored.Expired || stored.Status == agentmodel.AgentStopped ||
-				!snapshot.ObservedAt.Equal(stored.ObservedAt) || !snapshot.LastHeartbeat.After(stored.LastHeartbeat) ||
-				!reflect.DeepEqual(snapshot.AgentSnapshot, stored.AgentSnapshot) {
-				return agentmodel.ErrStaleObservation
-			}
-			// Equal marks may renew liveness only for the same public snapshot.
-			// Keep the current snapshot and renew only its liveness metadata.
-			renewed := stored.Agent.Clone()
-			renewed.LastHeartbeat, renewed.LeaseExpiresAt = snapshot.LastHeartbeat, snapshot.LeaseExpiresAt
-			if snapshot.LastSeen.After(renewed.LastSeen) {
-				renewed.LastSeen = snapshot.LastSeen
-			}
-			renewed.Stale = false
-			snapshot = renewed
-		}
-		_, err = s.write(ctx, inventoryRecord{Agent: snapshot})
+		_, err = s.write(ctx, inventoryRecord{Agent: merged})
 		return err
 	})
+}
+
+// mergeObservation applies the saved stop intent and observation ordering to
+// snapshot. stored is meaningful only when found.
+func mergeObservation(snapshot agentmodel.Agent, stored inventoryRecord, found bool) (agentmodel.Agent, error) {
+	if found {
+		snapshot.StopCommandID, snapshot.StopRequestedAt = stored.StopCommandID, stored.StopRequestedAt
+	}
+	if snapshot.StopCommandID != "" && snapshot.Status != agentmodel.AgentStopped {
+		snapshot.Status = agentmodel.AgentStopRequested
+	} else if snapshot.Status == agentmodel.AgentStopRequested {
+		return agentmodel.Agent{}, errors.New("observation cannot request an agent stop")
+	}
+	if !found || stored.ObservedAt.IsZero() || snapshot.ObservedAt.After(stored.ObservedAt) {
+		return snapshot, nil
+	}
+	return renewLiveness(snapshot, stored)
+}
+
+// renewLiveness handles an observation no newer than the saved mark.
+func renewLiveness(snapshot agentmodel.Agent, stored inventoryRecord) (agentmodel.Agent, error) {
+	if stored.Expired || stored.Status == agentmodel.AgentStopped ||
+		!snapshot.ObservedAt.Equal(stored.ObservedAt) || !snapshot.LastHeartbeat.After(stored.LastHeartbeat) ||
+		!reflect.DeepEqual(snapshot.AgentSnapshot, stored.AgentSnapshot) {
+		return agentmodel.Agent{}, agentmodel.ErrStaleObservation
+	}
+	// Equal marks may renew liveness only for the same public snapshot.
+	// Keep the current snapshot and renew only its liveness metadata.
+	renewed := stored.Agent.Clone()
+	renewed.LastHeartbeat, renewed.LeaseExpiresAt = snapshot.LastHeartbeat, snapshot.LeaseExpiresAt
+	if snapshot.LastSeen.After(renewed.LastSeen) {
+		renewed.LastSeen = snapshot.LastSeen
+	}
+	renewed.Stale = false
+	return renewed, nil
 }
 
 func (s *AgentFsStore) RequestStop(ctx context.Context, agentID, commandID string, requestedAt time.Time) (agentmodel.Agent, error) {
@@ -249,33 +264,19 @@ func (s *AgentFsStore) DeleteExpired(ctx context.Context, cutoff time.Time) ([]a
 		}
 		removed := false
 		for _, record := range records {
-			if record.Status == agentmodel.AgentStopRequested {
-				continue
-			}
-			if record.Expired && record.ObservedAt.After(cutoff) ||
-				!record.Expired && !record.LastHeartbeat.IsZero() && record.LastHeartbeat.After(cutoff) {
+			if survivesExpiry(record, cutoff) {
 				continue
 			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if !record.Expired && record.ObservedAt.After(cutoff) {
-				record.Expired = true
-				committed, err := s.write(ctx, record)
-				if committed {
-					deleted = append(deleted, record.Agent)
-				}
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			if err := os.Remove(filepath.Join(s.directory(), record.ID+".json")); err != nil {
-				return err
-			}
-			removed = true
-			if !record.Expired {
+			absent, fileRemoved, err := s.expireRecord(ctx, record, cutoff)
+			if absent {
 				deleted = append(deleted, record.Agent)
+			}
+			removed = removed || fileRemoved
+			if err != nil {
+				return err
 			}
 		}
 		if removed {
@@ -284,6 +285,29 @@ func (s *AgentFsStore) DeleteExpired(ctx context.Context, cutoff time.Time) ([]a
 		return nil
 	})
 	return deleted, err
+}
+
+func survivesExpiry(record inventoryRecord, cutoff time.Time) bool {
+	if record.Status == agentmodel.AgentStopRequested {
+		return true
+	}
+	return record.Expired && record.ObservedAt.After(cutoff) ||
+		!record.Expired && !record.LastHeartbeat.IsZero() && record.LastHeartbeat.After(cutoff)
+}
+
+// expireRecord hides a live record whose observation mark is newer than cutoff
+// and removes any other record file. absent reports a record that callers could
+// see before; it holds after a committed tombstone even when err is set.
+func (s *AgentFsStore) expireRecord(ctx context.Context, record inventoryRecord, cutoff time.Time) (absent, fileRemoved bool, err error) {
+	if !record.Expired && record.ObservedAt.After(cutoff) {
+		record.Expired = true
+		committed, err := s.write(ctx, record)
+		return committed, false, err
+	}
+	if err := os.Remove(filepath.Join(s.directory(), record.ID+".json")); err != nil {
+		return false, false, err
+	}
+	return !record.Expired, true, nil
 }
 
 func (s *AgentFsStore) read(ctx context.Context, agentID string) (inventoryRecord, error) {
