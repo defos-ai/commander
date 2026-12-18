@@ -41,6 +41,11 @@ Read the [root guide](../AGENTS.md) and
 - Recon packages use application-prefixed releases in `defos-ai/recon-agents`:
   `passive-recon-agent`, `active-recon-agent` and `inspector-agent`. These release
   selectors differ from their `agents/<role>` source directories.
+- Validation packages follow the same pattern in `defos-ai/validation-agents`:
+  `check-discovery-agent` searches and inspects checks for every engine, and
+  `nuclei-check-agent`, `metasploit-check-agent` and `python-check-agent` each
+  run only their engine's inspected checks. They run known checks against a
+  scoped target; broader exploitability assessment remains with cybersec.
 - This source list supports discovery; it does not enforce an installation allowlist.
   Spawner enforces its own trusted-owner policy independently; adding an entry
   here cannot authorize a different owner. External sources prompt an

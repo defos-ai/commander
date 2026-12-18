@@ -36,6 +36,22 @@ agents:
     description: Verifies accepted evidence and coverage, assembles host and service reports, and publishes downloadable findings.
     source: github.com/defos-ai/recon-agents/inspector-agent@stable
     visibility: private
+  check-discovery:
+    description: Searches and inspects Nuclei, Metasploit and Python validation checks, then stores the exact inspected check for an engine runner.
+    source: github.com/defos-ai/validation-agents/check-discovery-agent@stable
+    visibility: private
+  nuclei-check:
+    description: Runs an inspected Nuclei check in a fresh sandbox restricted to an operator-managed egress network and reports its verdict.
+    source: github.com/defos-ai/validation-agents/nuclei-check-agent@stable
+    visibility: private
+  metasploit-check:
+    description: Runs an inspected Metasploit check in a fresh sandbox restricted to an operator-managed egress network and reports its verdict.
+    source: github.com/defos-ai/validation-agents/metasploit-check-agent@stable
+    visibility: private
+  python-check:
+    description: Runs an inspected Python check in a fresh sandbox restricted to an operator-managed egress network, without host or control-plane credentials, and reports its verdict.
+    source: github.com/defos-ai/validation-agents/python-check-agent@stable
+    visibility: private
   fixer:
     description: Fixes vulnerabilities in source code and prepares remediation patches.
     source: github.com/defos-ai/fixer-agent@stable
