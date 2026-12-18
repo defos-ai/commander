@@ -33,35 +33,57 @@ func ParseSelector(value string) (Reference, error) {
 	isURL := strings.HasPrefix(value, "https://")
 	explicitVersion := strings.Contains(value, "@")
 	if isURL {
-		target, err := url.Parse(value)
-		if err != nil || target.Host != "github.com" || target.User != nil || target.Opaque != "" || target.RawQuery != "" || target.ForceQuery || strings.ContainsAny(value, "#%") {
-			return Reference{}, errors.New("agent package URL must be HTTPS on github.com without credentials, query or fragment")
+		var err error
+		value, err = githubURLPath(value)
+		if err != nil {
+			return Reference{}, err
 		}
-		value = "github.com" + target.Path
 	}
 	if !strings.Contains(value, "@") {
-		// A copied repository homepage URL commonly includes a trailing slash.
-		if strings.HasSuffix(value, "/") && strings.Count(value, "/") == 3 {
-			value = strings.TrimSuffix(value, "/")
-		}
-		value += "@stable"
+		value = withStableVersion(value)
 	}
 	ref, err := parseReference(value, true)
 	if err != nil {
 		return Reference{}, err
 	}
-	first, _, _ := strings.Cut(ref.ModulePath, "/")
+	if err := rejectGitHubWebPage(ref.ModulePath, isURL, explicitVersion); err != nil {
+		return Reference{}, err
+	}
+	return ref, nil
+}
+
+// githubURLPath converts a GitHub HTTPS URL into a github.com/... selector.
+func githubURLPath(value string) (string, error) {
+	target, err := url.Parse(value)
+	if err != nil || target.Host != "github.com" || target.User != nil || target.Opaque != "" || target.RawQuery != "" || target.ForceQuery || strings.ContainsAny(value, "#%") {
+		return "", errors.New("agent package URL must be HTTPS on github.com without credentials, query or fragment")
+	}
+	return "github.com" + target.Path, nil
+}
+
+func withStableVersion(value string) string {
+	// A copied repository homepage URL commonly includes a trailing slash.
+	if strings.HasSuffix(value, "/") && strings.Count(value, "/") == 3 {
+		value = strings.TrimSuffix(value, "/")
+	}
+	return value + "@stable"
+}
+
+// rejectGitHubWebPage rejects module paths that name GitHub web pages rather
+// than a module. Explicitly versioned tree/blob selectors remain module paths.
+func rejectGitHubWebPage(modulePath string, isURL, explicitVersion bool) error {
+	first, _, _ := strings.Cut(modulePath, "/")
 	switch first {
 	case "tree", "blob":
 		if isURL || !explicitVersion {
-			return Reference{}, errors.New("agent package must identify a repository or module, not a GitHub web page")
+			return errors.New("agent package must identify a repository or module, not a GitHub web page")
 		}
 	case "releases", "issues", "pull", "pulls", "actions", "commit", "commits", "compare", "archive", "tags":
 		if isURL {
-			return Reference{}, errors.New("agent package must identify a repository or module, not a GitHub web page")
+			return errors.New("agent package must identify a repository or module, not a GitHub web page")
 		}
 	}
-	return ref, nil
+	return nil
 }
 
 func parseReference(value string, allowStable bool) (Reference, error) {

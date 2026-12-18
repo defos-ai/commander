@@ -104,12 +104,8 @@ func (c *Client) call(ctx context.Context, method string, params interface{ Vali
 		defer clear(m.Payload)
 	}
 	waiting := make(chan adapterevents.ControllerReply, 1)
-	select {
-	case c.register <- pendingCall{id: m.ID, reply: waiting}:
-	case <-ctx.Done():
-		return c.callError(ctx)
-	case <-c.ctx.Done():
-		return context.Cause(c.ctx)
+	if err := c.registerCall(ctx, pendingCall{id: m.ID, reply: waiting}); err != nil {
+		return err
 	}
 	defer func() {
 		select {
@@ -118,6 +114,25 @@ func (c *Client) call(ctx context.Context, method string, params interface{ Vali
 		}
 	}()
 
+	if err := c.publishRequest(ctx, m); err != nil {
+		return err
+	}
+	return c.awaitReply(ctx, m.ID, waiting, result)
+}
+
+// registerCall hands the pending call to the run loop before the request is published.
+func (c *Client) registerCall(ctx context.Context, call pendingCall) error {
+	select {
+	case c.register <- call:
+		return nil
+	case <-ctx.Done():
+		return c.callError(ctx)
+	case <-c.ctx.Done():
+		return context.Cause(c.ctx)
+	}
+}
+
+func (c *Client) publishRequest(ctx context.Context, m messages.Message) error {
 	if err := c.bus.Publish(ctx, messages.ControllerCommands(messages.DefaultControllerType), m); err != nil {
 		if ctx.Err() != nil {
 			c.cancelRequest(m.ID)
@@ -125,6 +140,11 @@ func (c *Client) call(ctx context.Context, method string, params interface{ Vali
 		}
 		return fmt.Errorf("publish controller request: %w", err)
 	}
+	return nil
+}
+
+// awaitReply cancels the request at the controller when either context ends first.
+func (c *Client) awaitReply(ctx context.Context, requestID string, waiting <-chan adapterevents.ControllerReply, result any) error {
 	select {
 	case reply := <-waiting:
 		if reply.Error != nil {
@@ -135,10 +155,10 @@ func (c *Client) call(ctx context.Context, method string, params interface{ Vali
 		}
 		return nil
 	case <-ctx.Done():
-		c.cancelRequest(m.ID)
+		c.cancelRequest(requestID)
 		return c.callError(ctx)
 	case <-c.ctx.Done():
-		c.cancelRequest(m.ID)
+		c.cancelRequest(requestID)
 		return context.Cause(c.ctx)
 	}
 }

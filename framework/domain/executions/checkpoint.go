@@ -20,13 +20,8 @@ const (
 // ValidateCheckpoint bounds execution metadata. Checkpoints contain intermediate
 // facts, never file contents or secrets. Their names are local to one execution.
 func ValidateCheckpoint(name string, data json.RawMessage) error {
-	if len(name) == 0 || len(name) > MaxCheckpointNameLength || name[0] < 'a' || name[0] > 'z' {
-		return errors.New("checkpoint name must start with a lowercase letter and contain at most 64 characters")
-	}
-	for _, c := range name {
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
-			return errors.New("checkpoint name may contain only lowercase letters, digits, hyphens and underscores")
-		}
+	if err := validateCheckpointName(name); err != nil {
+		return err
 	}
 	if len(data) > MaxCheckpointSize {
 		return fmt.Errorf("checkpoint data must not exceed %d bytes", MaxCheckpointSize)
@@ -42,6 +37,18 @@ func ValidateCheckpoint(name string, data json.RawMessage) error {
 	encoded, err := json.Marshal(data)
 	if err != nil || len(encoded) > MaxCheckpointSize {
 		return fmt.Errorf("encoded checkpoint data must not exceed %d bytes", MaxCheckpointSize)
+	}
+	return nil
+}
+
+func validateCheckpointName(name string) error {
+	if len(name) == 0 || len(name) > MaxCheckpointNameLength || name[0] < 'a' || name[0] > 'z' {
+		return errors.New("checkpoint name must start with a lowercase letter and contain at most 64 characters")
+	}
+	for _, c := range name {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return errors.New("checkpoint name may contain only lowercase letters, digits, hyphens and underscores")
+		}
 	}
 	return nil
 }

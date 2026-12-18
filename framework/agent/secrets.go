@@ -126,14 +126,33 @@ func (r *secretRuntime) request(ctx context.Context, waits *workSecretWaits, nam
 	if err := secretmodel.ValidateName(name); err != nil {
 		return nil, action.ErrSecretUnavailable
 	}
+	entry, service, value, err := r.joinSecretRequest(ctx, execution, name, defaultValue)
+	if entry == nil {
+		return value, err
+	}
+	defer r.leaveSecretRequest(entry)
+	// Publishing a snapshot reads the secret cache; release its mutex first.
+	done, err := waits.begin(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	r.notify()
+	return r.awaitInstalledSecret(ctx, execution, service, entry)
+}
+
+// joinSecretRequest registers a waiter on the named entry and returns it with
+// the service context. A nil entry means the call already finished with the
+// returned value and error, without registering a waiter.
+func (r *secretRuntime) joinSecretRequest(ctx, execution context.Context, name string, defaultValue []byte) (*secretEntry, context.Context, []byte, error) {
 	r.mu.Lock()
 	service := r.service
 	if service == nil || service.Err() != nil || execution.Err() != nil || ctx.Err() != nil {
 		r.mu.Unlock()
 		if err := requestCanceled(ctx, execution, service); err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
-		return nil, action.ErrSecretUnavailable
+		return nil, nil, nil, action.ErrSecretUnavailable
 	}
 	entry := r.entries[name]
 	if entry == nil {
@@ -143,18 +162,26 @@ func (r *secretRuntime) request(ctx context.Context, waits *workSecretWaits, nam
 	if entry.installed && time.Now().Before(entry.lease) {
 		value := bytes.Clone(entry.value)
 		r.mu.Unlock()
-		if err := requestCanceled(ctx, execution, service); err != nil {
-			clear(value)
-			return nil, err
-		}
-		return value, nil
+		value, err := valueUnlessCanceled(value, ctx, execution, service)
+		return nil, nil, value, err
 	}
+	if err := r.renewSecretRequest(entry, name, defaultValue); err != nil {
+		r.mu.Unlock()
+		return nil, nil, nil, action.ErrSecretRequestUnsupported
+	}
+	entry.waiters++
+	r.mu.Unlock()
+	return entry, service, nil, nil
+}
+
+// renewSecretRequest runs under mu. It replaces the request when the installed
+// lease has expired or a default value needs a current default request.
+func (r *secretRuntime) renewSecretRequest(entry *secretEntry, name string, defaultValue []byte) error {
 	now := time.Now().UTC()
 	leaseExpired := entry.installed && !now.Before(entry.lease)
 	if leaseExpired || defaultValue != nil && (!entry.defaultRequest || entry.message.ID == "" || !now.Before(entry.request.ExpiresAt)) {
 		if err := r.prepareSecretRequest(entry, name, defaultValue, now); err != nil {
-			r.mu.Unlock()
-			return nil, action.ErrSecretRequestUnsupported
+			return err
 		}
 		if leaseExpired {
 			clear(entry.value)
@@ -164,26 +191,22 @@ func (r *secretRuntime) request(ctx context.Context, waits *workSecretWaits, nam
 			}
 		}
 	}
-	entry.waiters++
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		entry.waiters--
-		if entry.waiters == 0 && entry.defaultRequest && !entry.installed {
-			clear(entry.message.Payload)
-			entry.request, entry.message = secretmodel.Request{}, messages.Message{}
-			entry.defaultRequest = false
-		}
-		r.mu.Unlock()
-		r.notify()
-	}()
-	// Publishing a snapshot reads the secret cache; release its mutex first.
-	done, err := waits.begin(ctx, name)
-	if err != nil {
-		return nil, err
+	return nil
+}
+
+func (r *secretRuntime) leaveSecretRequest(entry *secretEntry) {
+	r.mu.Lock()
+	entry.waiters--
+	if entry.waiters == 0 && entry.defaultRequest && !entry.installed {
+		clear(entry.message.Payload)
+		entry.request, entry.message = secretmodel.Request{}, messages.Message{}
+		entry.defaultRequest = false
 	}
-	defer done()
+	r.mu.Unlock()
 	r.notify()
+}
+
+func (r *secretRuntime) awaitInstalledSecret(ctx, execution, service context.Context, entry *secretEntry) ([]byte, error) {
 	for {
 		r.mu.Lock()
 		if err := requestCanceled(ctx, execution, service); err != nil {
@@ -193,11 +216,7 @@ func (r *secretRuntime) request(ctx context.Context, waits *workSecretWaits, nam
 		if entry.installed && time.Now().Before(entry.lease) {
 			value := bytes.Clone(entry.value)
 			r.mu.Unlock()
-			if err := requestCanceled(ctx, execution, service); err != nil {
-				clear(value)
-				return nil, err
-			}
-			return value, nil
+			return valueUnlessCanceled(value, ctx, execution, service)
 		}
 		changed := r.changed
 		r.mu.Unlock()
@@ -208,6 +227,16 @@ func (r *secretRuntime) request(ctx context.Context, waits *workSecretWaits, nam
 		case <-changed:
 		}
 	}
+}
+
+// valueUnlessCanceled clears a copied value when any context ended after the
+// copy was taken, so a canceled caller never receives it.
+func valueUnlessCanceled(value []byte, contexts ...context.Context) ([]byte, error) {
+	if err := requestCanceled(contexts...); err != nil {
+		clear(value)
+		return nil, err
+	}
+	return value, nil
 }
 
 func requestCanceled(contexts ...context.Context) error {
@@ -319,43 +348,9 @@ func (r *secretRuntime) pending(now time.Time) ([]messages.Message, error) {
 	defer r.mu.Unlock()
 	var outgoing []messages.Message
 	for name, entry := range r.entries {
-		leaseExpired := entry.installed && !now.Before(entry.lease)
-		if leaseExpired {
-			clear(entry.value)
-			clear(entry.delivery.Payload)
-			entry.value, entry.installed = nil, false
-			if entry.declared {
-				r.dirty++
-			}
-		}
-		if !entry.declared && (entry.waiters == 0 || entry.installed) {
-			// Delivery acknowledgements outlive the caller that received a value.
-			// Keep the installed request while its waiters wake; refreshing it here
-			// could discard the acknowledgement before its first publication.
-			if entry.ack.ID != "" && now.Before(entry.request.ExpiresAt) {
-				outgoing = append(outgoing, entry.ack)
-			}
-			if !now.Before(entry.request.ExpiresAt) && !now.Before(entry.lease) {
-				clear(entry.value)
-				delete(r.entries, name)
-			}
-			continue
-		}
-		refresh := !now.Before(entry.request.RequestedAt.Add(r.config.RefreshInterval))
-		if entry.defaultRequest && entry.installed && !refresh && now.Before(entry.request.ExpiresAt) {
-			if entry.ack.ID != "" {
-				outgoing = append(outgoing, entry.ack)
-			}
-			continue
-		}
-		if entry.request.ID == "" || !now.Before(entry.request.ExpiresAt) || leaseExpired || entry.installed && refresh {
-			if err := r.prepareSecretRequest(entry, name, nil, now); err != nil {
-				return nil, err
-			}
-		}
-		outgoing = append(outgoing, entry.message)
-		if entry.ack.ID != "" {
-			outgoing = append(outgoing, entry.ack)
+		var err error
+		if outgoing, err = r.appendPendingSecret(outgoing, name, entry, now); err != nil {
+			return nil, err
 		}
 	}
 	outgoing = append(outgoing, r.pendingTransient(now)...)
@@ -363,6 +358,62 @@ func (r *secretRuntime) pending(now time.Time) ([]messages.Message, error) {
 		outgoing[index].Payload = bytes.Clone(outgoing[index].Payload)
 	}
 	return outgoing, nil
+}
+
+// appendPendingSecret runs under mu and may remove the entry from r.entries.
+func (r *secretRuntime) appendPendingSecret(outgoing []messages.Message, name string, entry *secretEntry, now time.Time) ([]messages.Message, error) {
+	leaseExpired := r.expireSecretLease(entry, now)
+	if !entry.declared && (entry.waiters == 0 || entry.installed) {
+		return r.appendUndeclaredAck(outgoing, name, entry, now), nil
+	}
+	refresh := !now.Before(entry.request.RequestedAt.Add(r.config.RefreshInterval))
+	if entry.defaultRequest && entry.installed && !refresh && now.Before(entry.request.ExpiresAt) {
+		return appendSecretAck(outgoing, entry), nil
+	}
+	if entry.request.ID == "" || !now.Before(entry.request.ExpiresAt) || leaseExpired || entry.installed && refresh {
+		if err := r.prepareSecretRequest(entry, name, nil, now); err != nil {
+			return nil, err
+		}
+	}
+	outgoing = append(outgoing, entry.message)
+	return appendSecretAck(outgoing, entry), nil
+}
+
+// expireSecretLease runs under mu and reports whether the installed lease ended.
+func (r *secretRuntime) expireSecretLease(entry *secretEntry, now time.Time) bool {
+	leaseExpired := entry.installed && !now.Before(entry.lease)
+	if leaseExpired {
+		clear(entry.value)
+		clear(entry.delivery.Payload)
+		entry.value, entry.installed = nil, false
+		if entry.declared {
+			r.dirty++
+		}
+	}
+	return leaseExpired
+}
+
+// appendUndeclaredAck runs under mu for an undeclared entry without active
+// waiters, or one already installed, and removes it once request and lease end.
+func (r *secretRuntime) appendUndeclaredAck(outgoing []messages.Message, name string, entry *secretEntry, now time.Time) []messages.Message {
+	// Delivery acknowledgements outlive the caller that received a value.
+	// Keep the installed request while its waiters wake; refreshing it here
+	// could discard the acknowledgement before its first publication.
+	if entry.ack.ID != "" && now.Before(entry.request.ExpiresAt) {
+		outgoing = append(outgoing, entry.ack)
+	}
+	if !now.Before(entry.request.ExpiresAt) && !now.Before(entry.lease) {
+		clear(entry.value)
+		delete(r.entries, name)
+	}
+	return outgoing
+}
+
+func appendSecretAck(outgoing []messages.Message, entry *secretEntry) []messages.Message {
+	if entry.ack.ID != "" {
+		return append(outgoing, entry.ack)
+	}
+	return outgoing
 }
 
 func (r *secretRuntime) prepareSecretRequest(entry *secretEntry, name string, defaultValue []byte, now time.Time) error {
@@ -387,16 +438,12 @@ func (r *secretRuntime) install(message messages.Message, now time.Time) error {
 	defer clear(payload.Value)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entry := r.entries[payload.Metadata.Key.Name]
-	if entry == nil || message.AgentID != r.agentID ||
-		message.CorrelationID != entry.request.ID || now.Before(message.CreatedAt) || !now.Before(message.ExpiresAt) {
-		return errors.New("secret delivery does not match a current valid request")
-	}
-	if err := agentevents.ValidateSecretDeliveryRequest(message, entry.request); err != nil {
-		return errors.New("secret delivery does not match its request")
+	entry, err := r.secretDeliveryEntry(message, payload, now)
+	if err != nil {
+		return err
 	}
 	if entry.delivery.ID != "" {
-		if entry.delivery.ID != message.ID || !bytes.Equal(entry.delivery.Payload, message.Payload) || !entry.delivery.CreatedAt.Equal(message.CreatedAt) || !entry.delivery.ExpiresAt.Equal(message.ExpiresAt) {
+		if !sameSecretDelivery(entry.delivery, message) {
 			return errors.New("conflicting secret delivery")
 		}
 		return nil
@@ -423,6 +470,26 @@ func (r *secretRuntime) install(message messages.Message, now time.Time) error {
 	r.broadcast()
 	r.notify()
 	return nil
+}
+
+// secretDeliveryEntry runs under mu and returns the entry whose current request
+// the delivery answers.
+func (r *secretRuntime) secretDeliveryEntry(message messages.Message, payload agentevents.SecretDelivery, now time.Time) (*secretEntry, error) {
+	entry := r.entries[payload.Metadata.Key.Name]
+	if entry == nil || message.AgentID != r.agentID ||
+		message.CorrelationID != entry.request.ID || now.Before(message.CreatedAt) || !now.Before(message.ExpiresAt) {
+		return nil, errors.New("secret delivery does not match a current valid request")
+	}
+	if err := agentevents.ValidateSecretDeliveryRequest(message, entry.request); err != nil {
+		return nil, errors.New("secret delivery does not match its request")
+	}
+	return entry, nil
+}
+
+// sameSecretDelivery reports whether a redelivery repeats the installed message.
+func sameSecretDelivery(installed, message messages.Message) bool {
+	return installed.ID == message.ID && bytes.Equal(installed.Payload, message.Payload) &&
+		installed.CreatedAt.Equal(message.CreatedAt) && installed.ExpiresAt.Equal(message.ExpiresAt)
 }
 
 func (r *secretRuntime) notify() {

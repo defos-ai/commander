@@ -33,16 +33,24 @@ func (response QuestionResponse) Validate() error {
 		return err
 	}
 	if response.Error != "" {
-		if response.Question != nil {
-			return errors.New("question errors must not include a question")
-		}
-		switch response.Error {
-		case QuestionRejected, QuestionInactive, QuestionConflict:
-			return nil
-		default:
-			return errors.New("invalid question error code")
-		}
+		return response.validateErrorReply()
 	}
+	return response.validateQuestion()
+}
+
+func (response QuestionResponse) validateErrorReply() error {
+	if response.Question != nil {
+		return errors.New("question errors must not include a question")
+	}
+	switch response.Error {
+	case QuestionRejected, QuestionInactive, QuestionConflict:
+		return nil
+	default:
+		return errors.New("invalid question error code")
+	}
+}
+
+func (response QuestionResponse) validateQuestion() error {
 	q := response.Question
 	if q == nil || !id.Valid(q.ID) || q.CommandID != response.CommandID || q.Key != response.Key || !id.Valid(q.TaskID) ||
 		q.AskedAt.IsZero() || !q.FallbackAt.After(q.AskedAt) {
@@ -51,6 +59,10 @@ func (response QuestionResponse) Validate() error {
 	if err := operations.ValidateExecutionQuestion(q.Key, q.Text, q.Options); err != nil {
 		return err
 	}
+	return validateQuestionStatus(q)
+}
+
+func validateQuestionStatus(q *operations.Question) error {
 	switch q.Status {
 	case operations.QuestionPending:
 		if q.Answer != "" || q.AnsweredAt != nil || q.AnsweredBy != "" {

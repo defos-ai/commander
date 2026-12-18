@@ -51,15 +51,8 @@ func (m Message) Validate() error {
 	if !id.Valid(m.ID) {
 		return fmt.Errorf("message ID must be a UUID")
 	}
-	switch m.Type {
-	case AdapterRequest, AdapterRequestCanceled, ControllerResponse:
-		if !id.ValidAdapter(m.AdapterID) || m.AgentID != "" || m.OperationID != "" || m.TaskID != "" {
-			return fmt.Errorf("adapter messages require a valid adapter ID and no agent or work context")
-		}
-	default:
-		if !id.ValidAgent(m.AgentID) || m.AdapterID != "" {
-			return fmt.Errorf("agent messages require a valid agent ID and no adapter ID")
-		}
+	if err := m.validateParticipant(); err != nil {
+		return err
 	}
 	if m.CorrelationID != "" && !id.Valid(m.CorrelationID) {
 		return fmt.Errorf("message correlation ID must be a UUID")
@@ -73,6 +66,22 @@ func (m Message) Validate() error {
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(m.Payload, &payload); err != nil || payload == nil {
 		return fmt.Errorf("message payload must be a JSON object")
+	}
+	return nil
+}
+
+// validateParticipant checks that the message names an adapter or an agent,
+// according to its type, and that work context appears only on agent messages.
+func (m Message) validateParticipant() error {
+	switch m.Type {
+	case AdapterRequest, AdapterRequestCanceled, ControllerResponse:
+		if !id.ValidAdapter(m.AdapterID) || m.AgentID != "" || m.OperationID != "" || m.TaskID != "" {
+			return fmt.Errorf("adapter messages require a valid adapter ID and no agent or work context")
+		}
+	default:
+		if !id.ValidAgent(m.AgentID) || m.AdapterID != "" {
+			return fmt.Errorf("agent messages require a valid agent ID and no adapter ID")
+		}
 	}
 	return nil
 }

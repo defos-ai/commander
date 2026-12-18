@@ -22,6 +22,18 @@ func (c Client) Publish(ctx context.Context, message messages.Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := validatePublishedPayload(message); err != nil {
+		return err
+	}
+	if err := message.Validate(); err != nil {
+		return err
+	}
+	return c.Bus.Publish(ctx, messages.ControllerEvents(messages.DefaultControllerType), message)
+}
+
+// validatePublishedPayload decodes the typed payload for the message type.
+// Lifecycle states carry no payload check here.
+func validatePublishedPayload(message messages.Message) error {
 	switch message.Type {
 	case AgentStarted, AgentHeartbeat, AgentUpdated, AgentStopped, ActionSucceeded, CommandFailed:
 	case SecretSyncRequested:
@@ -42,6 +54,15 @@ func (c Client) Publish(ctx context.Context, message messages.Message) error {
 		if _, err := DecodeSecretRequestCanceled(message); err != nil {
 			return err
 		}
+	default:
+		return validateExecutionPayload(message)
+	}
+	return nil
+}
+
+// validateExecutionPayload handles the execution-scoped event types and rejects unknown ones.
+func validateExecutionPayload(message messages.Message) error {
+	switch message.Type {
 	case CheckpointRequested:
 		if _, err := DecodeCheckpointRequest(message); err != nil {
 			return err
@@ -57,10 +78,7 @@ func (c Client) Publish(ctx context.Context, message messages.Message) error {
 	default:
 		return fmt.Errorf("unsupported controller event type %q", message.Type)
 	}
-	if err := message.Validate(); err != nil {
-		return err
-	}
-	return c.Bus.Publish(ctx, messages.ControllerEvents(messages.DefaultControllerType), message)
+	return nil
 }
 
 func (c Client) State(ctx context.Context, kind messages.MessageType, description AgentSnapshot, correlationID string) error {

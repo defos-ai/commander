@@ -33,6 +33,19 @@ func (r Execution) Validate() error {
 	if r.StartedAt.IsZero() {
 		return errors.New("execution start time is required")
 	}
+	if err := r.validateCheckpoints(); err != nil {
+		return err
+	}
+	if (r.Result == nil) != (r.CompletedAt == nil) {
+		return errors.New("execution result and completion time must be set together")
+	}
+	if r.Result == nil {
+		return nil
+	}
+	return r.validateResult()
+}
+
+func (r Execution) validateCheckpoints() error {
 	if len(r.Checkpoints) > MaxCheckpoints {
 		return fmt.Errorf("execution cannot contain more than %d checkpoints", MaxCheckpoints)
 	}
@@ -41,12 +54,10 @@ func (r Execution) Validate() error {
 			return fmt.Errorf("execution checkpoint: %w", err)
 		}
 	}
-	if (r.Result == nil) != (r.CompletedAt == nil) {
-		return errors.New("execution result and completion time must be set together")
-	}
-	if r.Result == nil {
-		return nil
-	}
+	return nil
+}
+
+func (r Execution) validateResult() error {
 	if err := r.Result.Validate(); err != nil {
 		return fmt.Errorf("execution result: %w", err)
 	}

@@ -11,18 +11,7 @@ import (
 // QueueTask returns false for an existing assignment, preserving any progress
 // made since it was first queued. Automatic children are committed by their continuation.
 func (o *Operation) QueueTask(task Task) (bool, error) {
-	if !id.Valid(task.ID) || !id.Valid(task.OperationID) || task.OperationID != o.ID || task.CommandID != task.ID {
-		return false, errors.New("task assignment requires matching operation and command identities")
-	}
-	if err := task.validateDirectAssignmentState(); err != nil {
-		return false, err
-	}
-	if task.Selector != nil {
-		if err := task.Selector.Validate(); err != nil {
-			return false, err
-		}
-	}
-	if err := (actions.NextAction{ActionName: task.ActionName, Input: task.Input}).Validate(); err != nil {
+	if err := o.validateAssignmentRequest(task); err != nil {
 		return false, err
 	}
 	if i := taskIndex(o, task.ID); i >= 0 {
@@ -31,16 +20,8 @@ func (o *Operation) QueueTask(task Task) (bool, error) {
 		}
 		return false, ErrOperationConflict
 	}
-	if o.Status.Terminal() {
-		return false, ErrFinished
-	}
-	for _, question := range o.Questions {
-		if question.TaskID == "" && question.Pending() {
-			return false, ErrQuestionPending
-		}
-	}
-	if len(o.Tasks) >= 10000 {
-		return false, errors.New("operation task limit exceeded")
+	if err := o.checkTaskCapacity(); err != nil {
+		return false, err
 	}
 
 	task = task.Clone()
@@ -49,6 +30,41 @@ func (o *Operation) QueueTask(task Task) (bool, error) {
 	o.AppendEvent(TaskAssigned, task.ID, "", "Task queued")
 	o.UpdatedAt = time.Now().UTC()
 	return true, nil
+}
+
+func (o *Operation) validateAssignmentRequest(task Task) error {
+	if !id.Valid(task.ID) || !id.Valid(task.OperationID) || task.OperationID != o.ID || task.CommandID != task.ID {
+		return errors.New("task assignment requires matching operation and command identities")
+	}
+	if err := task.validateDirectAssignmentState(); err != nil {
+		return err
+	}
+	if task.Selector != nil {
+		if err := task.Selector.Validate(); err != nil {
+			return err
+		}
+	}
+	if err := (actions.NextAction{ActionName: task.ActionName, Input: task.Input}).Validate(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// checkTaskCapacity rejects new tasks for a finished operation, one with a
+// pending operation-level question, or one at the task limit.
+func (o *Operation) checkTaskCapacity() error {
+	if o.Status.Terminal() {
+		return ErrFinished
+	}
+	for _, question := range o.Questions {
+		if question.TaskID == "" && question.Pending() {
+			return ErrQuestionPending
+		}
+	}
+	if len(o.Tasks) >= 10000 {
+		return errors.New("operation task limit exceeded")
+	}
+	return nil
 }
 
 func (t Task) validateDirectAssignmentState() error {

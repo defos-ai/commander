@@ -27,27 +27,8 @@ func (q Operations) ListLogs(ctx context.Context, criteria executions.LogQuery) 
 	if q.Store == nil || q.Executions == nil {
 		return nil, errors.New("operation log query requires operation and execution stores")
 	}
-	operation, err := q.Store.Get(ctx, criteria.OperationID)
-	if err != nil {
+	if err := q.verifyLogScope(ctx, criteria); err != nil {
 		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if operation.ID != criteria.OperationID {
-		return nil, operations.ErrUnknownOperation
-	}
-	if criteria.TaskID != "" {
-		task, err := q.Store.GetTask(ctx, criteria.OperationID, criteria.TaskID)
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if task.ID != criteria.TaskID || task.OperationID != criteria.OperationID {
-			return nil, operations.ErrUnknownTask
-		}
 	}
 	items, err := q.Executions.ListLogs(ctx, criteria)
 	if err != nil {
@@ -60,4 +41,31 @@ func (q Operations) ListLogs(ctx context.Context, criteria executions.LogQuery) 
 		items = []executions.Log{}
 	}
 	return items, nil
+}
+
+// verifyLogScope confirms the stored operation, and task when requested, still match the query.
+func (q Operations) verifyLogScope(ctx context.Context, criteria executions.LogQuery) error {
+	operation, err := q.Store.Get(ctx, criteria.OperationID)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if operation.ID != criteria.OperationID {
+		return operations.ErrUnknownOperation
+	}
+	if criteria.TaskID != "" {
+		task, err := q.Store.GetTask(ctx, criteria.OperationID, criteria.TaskID)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if task.ID != criteria.TaskID || task.OperationID != criteria.OperationID {
+			return operations.ErrUnknownTask
+		}
+	}
+	return nil
 }

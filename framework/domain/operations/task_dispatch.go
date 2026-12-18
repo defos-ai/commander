@@ -29,19 +29,8 @@ func (o *Operation) DispatchTask(dispatch TaskDispatch) error {
 		return ErrUnknownTask
 	}
 	task := &o.Tasks[index]
-	if o.Status.Terminal() || task.Status != TaskQueued || o.BlockedByQuestion(*task) || o.Preflight != nil && !o.Preflight.Ready {
-		return ErrOperationConflict
-	}
-	if task.AgentID != "" {
-		return ErrOperationConflict
-	}
-	if task.OperationID != o.ID || task.CommandID != task.ID {
-		return errors.New("task dispatch requires matching operation and command identities")
-	}
-	if o.Mission.Policies != nil {
-		if err := o.Mission.Policies.Validate(); err != nil {
-			return err
-		}
+	if err := o.validateDispatchable(task); err != nil {
+		return err
 	}
 
 	deadline := dispatch.DeadlineAt.UTC()
@@ -56,6 +45,26 @@ func (o *Operation) DispatchTask(dispatch TaskDispatch) error {
 		Type: TaskDispatched, Status: o.Status, TaskID: task.ID,
 		Message: "Task dispatched", CreatedAt: o.UpdatedAt,
 	})
+	return nil
+}
+
+// validateDispatchable runs the read-only checks that must pass before a queued
+// task is marked running.
+func (o *Operation) validateDispatchable(task *Task) error {
+	if o.Status.Terminal() || task.Status != TaskQueued || o.BlockedByQuestion(*task) || o.Preflight != nil && !o.Preflight.Ready {
+		return ErrOperationConflict
+	}
+	if task.AgentID != "" {
+		return ErrOperationConflict
+	}
+	if task.OperationID != o.ID || task.CommandID != task.ID {
+		return errors.New("task dispatch requires matching operation and command identities")
+	}
+	if o.Mission.Policies != nil {
+		if err := o.Mission.Policies.Validate(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

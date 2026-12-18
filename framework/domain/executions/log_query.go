@@ -33,6 +33,19 @@ func (q LogQuery) Validate() error {
 	if q.Order != "" && q.Order != LogOrderAscending && q.Order != LogOrderDescending {
 		return fmt.Errorf("%w: log order must be asc or desc", domain.ErrInvalidInput)
 	}
+	if err := q.validateIdentifiers(); err != nil {
+		return err
+	}
+	if q.ActionName != "" && (!utf8.ValidString(q.ActionName) || strings.TrimSpace(q.ActionName) == "") {
+		return fmt.Errorf("%w: log action name must contain nonblank UTF-8 text", domain.ErrInvalidInput)
+	}
+	if q.AfterLogID != "" && !id.Valid(q.AfterLogID) {
+		return fmt.Errorf("%w: log cursor must be a canonical UUID", domain.ErrInvalidInput)
+	}
+	return nil
+}
+
+func (q LogQuery) validateIdentifiers() error {
 	if q.OperationID != "" && !id.Valid(q.OperationID) {
 		return fmt.Errorf("%w: log operation ID must be a canonical UUID", domain.ErrInvalidInput)
 	}
@@ -41,12 +54,6 @@ func (q LogQuery) Validate() error {
 	}
 	if q.AgentID != "" && !id.ValidAgent(q.AgentID) {
 		return fmt.Errorf("%w: log agent ID must be a valid agent runtime ID", domain.ErrInvalidInput)
-	}
-	if q.ActionName != "" && (!utf8.ValidString(q.ActionName) || strings.TrimSpace(q.ActionName) == "") {
-		return fmt.Errorf("%w: log action name must contain nonblank UTF-8 text", domain.ErrInvalidInput)
-	}
-	if q.AfterLogID != "" && !id.Valid(q.AfterLogID) {
-		return fmt.Errorf("%w: log cursor must be a canonical UUID", domain.ErrInvalidInput)
 	}
 	return nil
 }
