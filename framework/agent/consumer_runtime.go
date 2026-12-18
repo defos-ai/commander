@@ -41,7 +41,7 @@ func (r agentRuntime) Execute(ctx context.Context, call ActionCall, commandID st
 }
 
 func (r agentRuntime) Discover(ctx context.Context, scope *environment.DiscoveryScope) error {
-	return r.agent.discover(ctx, scope, true)
+	return r.agent.discover(ctx, scope, true, nil)
 }
 
 func (r agentRuntime) PublishState(ctx context.Context, kind messages.MessageType, correlationID string) error {

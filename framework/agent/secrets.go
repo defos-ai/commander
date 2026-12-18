@@ -278,9 +278,19 @@ func (r *secretRuntime) available(name string) bool {
 	return entry != nil && entry.installed && time.Now().Before(entry.lease)
 }
 
-func (a *Agent) missingSecrets(definition actionmodel.Action) bool {
+// secretAvailability reports declared secrets from local, when supplied, in
+// place of controller-delivered values.
+func (a *Agent) secretAvailability(local action.SecretProvider) func(string) bool {
+	if local == nil {
+		return a.secrets.available
+	}
+	return func(name string) bool { return localSecretAvailable(local, name) }
+}
+
+func (a *Agent) missingSecrets(definition actionmodel.Action, local action.SecretProvider) bool {
+	available := a.secretAvailability(local)
 	for _, name := range definition.RequiredSecrets {
-		if !a.secrets.available(name) {
+		if !available(name) {
 			return true
 		}
 	}
@@ -323,10 +333,11 @@ func (a *Agent) secretContext(ctx context.Context, definition actionmodel.Action
 	return action.WithSecrets(ctx, provider)
 }
 
-func (a *Agent) describeAction(definition actionmodel.Action) actionmodel.Action {
+func (a *Agent) describeAction(definition actionmodel.Action, local action.SecretProvider) actionmodel.Action {
 	definition = definition.Clone()
+	available := a.secretAvailability(local)
 	for _, name := range definition.RequiredSecrets {
-		if a.secrets.available(name) {
+		if available(name) {
 			continue
 		}
 		definition.Status = action.Unavailable
@@ -537,7 +548,7 @@ func (a *Agent) refreshSecretActions(ctx context.Context, events controllerevent
 		return
 	}
 	defer func() { <-a.actionGate }()
-	if err := a.discoverActions(ctx, a.state.Load().scope, true); err != nil {
+	if err := a.discoverActions(ctx, a.state.Load().scope, true, nil); err != nil {
 		return
 	}
 	if err := a.publishState(ctx, events, controllerevents.AgentUpdated, ""); err != nil {

@@ -286,8 +286,11 @@
   unavailable. Work never reads providers from the caller's context. Local secret
   reads stay limited to the action's `RequiredSecrets`; supplied local secrets
   replace controller delivery in readiness, so missing names fail before `Run`
-  without exposing values. Discovery and `Describe` still report controller-delivered
-  secrets, and session actions still require a framework dispatch. `Serve` keeps
+  without exposing values. `DiscoverActions` and `Describe` accept the same
+  optional runtime; one implementing `SecretSource` (as `LocalRuntime` does)
+  supplies discovery secrets and readiness, otherwise they report
+  controller-delivered secrets. Session actions still require a framework
+  dispatch. Heartbeats and `Serve` never use a local runtime. `Serve` keeps
   its unexported bus path; never let a caller-supplied runtime announce state or
   act as the controller.
 - [`action.LoadCheckpoint` and `action.SaveCheckpoint`](agent/action/checkpoints.go)

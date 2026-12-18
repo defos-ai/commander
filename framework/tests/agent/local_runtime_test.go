@@ -113,3 +113,39 @@ func TestLocalWorkRefusesActionMissingDeclaredSecrets(t *testing.T) {
 		t.Fatal("action ran without its declared secrets")
 	}
 }
+
+func TestDescribeReportsReadinessFromLocalSecrets(t *testing.T) {
+	worker := fixtures.LocalAgent(t, []string{"TOKEN"}, func(context.Context) error { return nil })
+
+	controller := worker.Describe().Actions[0]
+	local := worker.Describe(agent.LocalRuntime{Secrets: fakes.MapSecrets{"TOKEN": "local-token"}}).Actions[0]
+	missing := worker.Describe(agent.LocalRuntime{Secrets: fakes.MapSecrets{}}).Actions[0]
+
+	if controller.Status != action.Unavailable {
+		t.Fatalf("without a runtime, status = %q", controller.Status)
+	}
+	if local.Status != action.Ready || len(local.MissingRequirements) != 0 {
+		t.Fatalf("with local secrets, status = %q missing = %+v", local.Status, local.MissingRequirements)
+	}
+	if missing.Status != action.Unavailable || len(missing.MissingRequirements) != 1 || missing.MissingRequirements[0].Name != "TOKEN" {
+		t.Fatalf("with an empty runtime, status = %q missing = %+v", missing.Status, missing.MissingRequirements)
+	}
+}
+
+func TestDiscoveryReadsLocalSecrets(t *testing.T) {
+	executor := fakes.NewContextSecretAction(true)
+	worker := fixtures.StateAgent(t, executor)
+	runtime := agent.LocalRuntime{Secrets: fakes.MapSecrets{"TOKEN": "local-token"}}
+
+	err := worker.DiscoverActions(t.Context(), nil, runtime)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := worker.Describe(runtime).Actions[0].Status; status != action.Ready {
+		t.Fatalf("discovered status = %q", status)
+	}
+	if _, err := worker.Work(t.Context(), agent.ActionCall{ActionName: "build"}, runtime); err != nil {
+		t.Fatal(err)
+	}
+}

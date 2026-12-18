@@ -19,6 +19,12 @@ type Runtime interface {
 	Bind(ctx context.Context, execution action.Execution, definition actionmodel.Action) (Services, error)
 }
 
+// SecretSource is implemented by runtimes whose secrets do not depend on one
+// execution, so Describe and DiscoverActions can report readiness with them.
+type SecretSource interface {
+	LocalSecrets() action.SecretProvider
+}
+
 // Services are bound to one execution. Nil providers leave their capability
 // unavailable. Close, when set, runs once after the action returns.
 type Services struct {
@@ -39,6 +45,8 @@ type LocalRuntime struct {
 	Checkpoints action.CheckpointProvider
 	SharedData  action.SharedDataProvider
 }
+
+func (r LocalRuntime) LocalSecrets() action.SecretProvider { return r.Secrets }
 
 func (r LocalRuntime) Bind(context.Context, action.Execution, actionmodel.Action) (Services, error) {
 	return Services{Secrets: r.Secrets, Questions: r.Questions, Logs: r.Logs,
@@ -75,14 +83,29 @@ func (s localSecrets) RequestSecretWithOptions(ctx context.Context, name string,
 	return value, err
 }
 
-// missingLocalSecrets names declared secrets the provider cannot supply. Values
-// are read only to test presence and are cleared immediately.
+// runtimeSecrets returns the first runtime's execution-independent secrets.
+func runtimeSecrets(runtime []Runtime) action.SecretProvider {
+	if len(runtime) == 0 {
+		return nil
+	}
+	if source, ok := runtime[0].(SecretSource); ok {
+		return source.LocalSecrets()
+	}
+	return nil
+}
+
+// localSecretAvailable reads a value only to test presence and clears it.
+func localSecretAvailable(provider action.SecretProvider, name string) bool {
+	value, err := provider.Secret(name)
+	clear(value)
+	return err == nil
+}
+
+// missingLocalSecrets names declared secrets the provider cannot supply.
 func missingLocalSecrets(provider action.SecretProvider, names []string) error {
 	var missing []string
 	for _, name := range names {
-		value, err := provider.Secret(name)
-		clear(value)
-		if err != nil {
+		if !localSecretAvailable(provider, name) {
 			missing = append(missing, name)
 		}
 	}

@@ -178,7 +178,11 @@ func (a *Agent) ArtifactFileStore() artifacts.ArtifactFileStore {
 	return a.config.ArtifactFileStore
 }
 
-func (a *Agent) Describe() AgentSnapshot {
+// Describe reports the agent and its actions. With a runtime that implements
+// SecretSource, action readiness uses its secrets instead of controller-delivered
+// ones; only the first runtime is used.
+func (a *Agent) Describe(runtime ...Runtime) AgentSnapshot {
+	local := runtimeSecrets(runtime)
 	state := a.state.Load()
 	description := AgentSnapshot{
 		ID: a.ID(), Type: a.config.Type, Version: a.config.Version, Status: state.status,
@@ -190,7 +194,7 @@ func (a *Agent) Describe() AgentSnapshot {
 		Actions: make([]actionmodel.Action, 0, len(a.config.Actions)),
 	}
 	for _, instance := range a.config.Actions {
-		description.Actions = append(description.Actions, a.describeAction(instance.Action()))
+		description.Actions = append(description.Actions, a.describeAction(instance.Action(), local))
 	}
 
 	if a.config.Sessions != nil {
@@ -200,11 +204,15 @@ func (a *Agent) Describe() AgentSnapshot {
 }
 
 // DiscoverActions refreshes presence. Missing actions do not block readiness.
-func (a *Agent) DiscoverActions(ctx context.Context, scope *environment.DiscoveryScope) error {
-	return a.discover(ctx, scope, false)
+// An optional runtime that implements SecretSource supplies discovery secrets.
+func (a *Agent) DiscoverActions(ctx context.Context, scope *environment.DiscoveryScope, runtime ...Runtime) error {
+	if len(runtime) > 1 {
+		return errors.New("discovery accepts at most one runtime")
+	}
+	return a.discover(ctx, scope, false, runtimeSecrets(runtime))
 }
 
-func (a *Agent) discover(ctx context.Context, scope *environment.DiscoveryScope, fromServer bool) (discoveryErr error) {
+func (a *Agent) discover(ctx context.Context, scope *environment.DiscoveryScope, fromServer bool, local action.SecretProvider) (discoveryErr error) {
 	if err := a.claimAction(ctx, fromServer); err != nil {
 		return err
 	}
@@ -212,10 +220,10 @@ func (a *Agent) discover(ctx context.Context, scope *environment.DiscoveryScope,
 	if err := consumers.CheckCommandDeadline(ctx); err != nil {
 		return err
 	}
-	return a.discoverActions(ctx, scope, fromServer)
+	return a.discoverActions(ctx, scope, fromServer, local)
 }
 
-func (a *Agent) discoverActions(ctx context.Context, scope *environment.DiscoveryScope, fromServer bool) (discoveryErr error) {
+func (a *Agent) discoverActions(ctx context.Context, scope *environment.DiscoveryScope, fromServer bool, local action.SecretProvider) (discoveryErr error) {
 	started := false
 	discoveryErr = a.stateChange(ctx, func(next *agentState) error {
 		if next.status == AgentDiscovering || next.status == AgentWorking || next.serving && !fromServer {
@@ -241,7 +249,7 @@ func (a *Agent) discoverActions(ctx context.Context, scope *environment.Discover
 		if discoveryErr = ctx.Err(); discoveryErr != nil {
 			break
 		}
-		if discoveryErr = a.discoverAction(ctx, t, scope); discoveryErr != nil {
+		if discoveryErr = a.discoverAction(ctx, t, scope, local); discoveryErr != nil {
 			break
 		}
 	}
@@ -252,9 +260,9 @@ func (a *Agent) discoverActions(ctx context.Context, scope *environment.Discover
 }
 
 // discoverAction runs one action's discovery and rejects an invalid status.
-func (a *Agent) discoverAction(ctx context.Context, t action.Executor, scope *environment.DiscoveryScope) error {
-	status, err := t.Discover(a.secretContext(ctx, t.Action(), nil), a.config.Environment, scope.Clone())
-	if errors.Is(err, action.ErrSecretUnavailable) && a.missingSecrets(t.Action()) {
+func (a *Agent) discoverAction(ctx context.Context, t action.Executor, scope *environment.DiscoveryScope, local action.SecretProvider) error {
+	status, err := t.Discover(a.localSecretContext(ctx, t.Action(), nil, local), a.config.Environment, scope.Clone())
+	if errors.Is(err, action.ErrSecretUnavailable) && a.missingSecrets(t.Action(), local) {
 		// Missing managed values are an action blocker. Keep serving so the
 		// synchronization request can obtain them and rediscover this action.
 		status, err = action.Unavailable, nil
@@ -335,7 +343,7 @@ func (a *Agent) work(ctx context.Context, call ActionCall, commandID string, run
 		return ActionOutput{}, err
 	}
 	for _, t := range a.config.Actions {
-		description := a.describeAction(t.Action())
+		description := a.describeAction(t.Action(), nil)
 		if description.Name == call.ActionName {
 			run := actionRun{executor: t, description: description, call: call, commandID: commandID,
 				runtime: runtime, fromServer: fromServer, announce: announce, endContext: endContext}

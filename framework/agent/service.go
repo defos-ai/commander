@@ -37,7 +37,7 @@ func (a *Agent) Serve(ctx context.Context, bus comms.Bus, scope *environment.Dis
 	}
 	s.outcomesDone = a.outcomes.Start(s.workers)
 	s.startEventConsumer()
-	if err := a.discover(ctx, scope, true); err != nil {
+	if err := a.discover(ctx, scope, true, nil); err != nil {
 		return err
 	}
 	// Control delivery must be ready before discovery can dispatch work or close.
