@@ -73,10 +73,7 @@ func (m *Manager) readRegistration(subscription comms.Subscription, saved record
 		if err := delivery.Ack(m.ctx); err != nil {
 			return runtimes.Result{}, fmt.Errorf("acknowledge registration observation: %w", err)
 		}
-		if message.AgentID != saved.AgentID || (message.Type != messages.AgentStarted && message.Type != messages.AgentHeartbeat) {
-			continue
-		}
-		if message.Validate() != nil || time.Since(message.CreatedAt) > agents.DefaultHeartbeatTimeout {
+		if !isFreshRegistrationMessage(message, saved.AgentID) {
 			continue
 		}
 		var snapshot agents.AgentSnapshot
@@ -92,14 +89,28 @@ func (m *Manager) readRegistration(subscription comms.Subscription, saved record
 		if snapshot.Server.Validate() != nil {
 			return runtimes.Result{}, errors.New("spawned agent published invalid server metadata")
 		}
-		seen := make(map[string]bool, len(snapshot.Actions))
-		for _, definition := range snapshot.Actions {
-			if definition.Validate() != nil || seen[definition.Name] || (definition.Status != actions.Ready && definition.Status != actions.Unavailable && definition.Status != actions.Unknown) {
-				return runtimes.Result{}, errors.New("spawned agent published invalid action metadata")
-			}
-			seen[definition.Name] = true
+		if !validActionDefinitions(snapshot.Actions) {
+			return runtimes.Result{}, errors.New("spawned agent published invalid action metadata")
 		}
 		return runtimes.Result{AgentID: saved.AgentID, AgentType: saved.AgentType, Package: saved.Package,
 			Runtime: runtimes.RuntimeDocker, Actions: snapshot.Actions}, nil
 	}
+}
+
+func validActionDefinitions(definitions []actions.Action) bool {
+	seen := make(map[string]bool, len(definitions))
+	for _, definition := range definitions {
+		if definition.Validate() != nil || seen[definition.Name] || (definition.Status != actions.Ready && definition.Status != actions.Unavailable && definition.Status != actions.Unknown) {
+			return false
+		}
+		seen[definition.Name] = true
+	}
+	return true
+}
+
+func isFreshRegistrationMessage(message messages.Message, agentID string) bool {
+	if message.AgentID != agentID || (message.Type != messages.AgentStarted && message.Type != messages.AgentHeartbeat) {
+		return false
+	}
+	return message.Validate() == nil && time.Since(message.CreatedAt) <= agents.DefaultHeartbeatTimeout
 }

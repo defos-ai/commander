@@ -69,32 +69,50 @@ func inClusterServer(host, port string) (string, error) {
 	if host == "" || port == "" {
 		return "", invalid
 	}
+	number, ok := inClusterPort(port)
+	if !ok {
+		return "", invalid
+	}
+	host, ok = inClusterHost(host)
+	if !ok {
+		return "", invalid
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(number)), nil
+}
+
+// inClusterPort accepts only ASCII digits, rejecting signs Atoi would allow.
+func inClusterPort(port string) (int, bool) {
 	for _, char := range port {
 		if char < '0' || char > '9' {
-			return "", invalid
+			return 0, false
 		}
 	}
 	number, err := strconv.Atoi(port)
 	if err != nil || number < 1 || number > 65535 {
-		return "", invalid
+		return 0, false
 	}
+	return number, true
+}
+
+// inClusterHost returns an IP address without brackets or a validated DNS name.
+func inClusterHost(host string) (string, bool) {
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 		if net.ParseIP(host) == nil || !strings.Contains(host, ":") {
-			return "", invalid
+			return "", false
 		}
 	}
 	if net.ParseIP(host) == nil {
 		if len(host) > 253 {
-			return "", invalid
+			return "", false
 		}
 		for _, label := range strings.Split(strings.ToLower(host), ".") {
 			if len(label) > 63 || !podDNSLabelPattern.MatchString(label) {
-				return "", invalid
+				return "", false
 			}
 		}
 	}
-	return "https://" + net.JoinHostPort(host, strconv.Itoa(number)), nil
+	return host, true
 }
 
 type serviceAccountTransport struct {

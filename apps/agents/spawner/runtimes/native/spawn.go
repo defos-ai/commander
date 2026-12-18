@@ -198,15 +198,8 @@ func (m *Manager) observeRegistration(subscription comms.Subscription, current *
 		}
 	}()
 	// A process exiting must interrupt Next even when it never announced itself.
-	watchDone := make(chan struct{})
-	defer close(watchDone)
-	go func() {
-		select {
-		case <-current.done:
-			cancel()
-		case <-watchDone:
-		}
-	}()
+	stopInterrupt := interruptOnExit(current.done, cancel)
+	defer stopInterrupt()
 	for {
 		delivery, err := subscription.Next(ctx)
 		if err != nil {
@@ -219,31 +212,15 @@ func (m *Manager) observeRegistration(subscription comms.Subscription, current *
 		if err := delivery.Ack(ctx); err != nil {
 			return fmt.Errorf("acknowledge registration observation: %w", err)
 		}
-		if message.AgentID != current.result.AgentID || (message.Type != messages.AgentStarted && message.Type != messages.AgentHeartbeat) {
+		if !currentRegistration(message, current.result.AgentID) {
 			continue
 		}
-		if message.Validate() != nil || time.Since(message.CreatedAt) > agents.DefaultHeartbeatTimeout {
+		snapshot, ready, err := readySnapshot(message, current.result.AgentID, current.result.AgentType)
+		if err != nil {
+			return err
+		}
+		if !ready {
 			continue
-		}
-		var snapshot agents.AgentSnapshot
-		if err := json.Unmarshal(message.Payload, &snapshot); err != nil {
-			return errors.New("spawned agent published invalid registration")
-		}
-		if snapshot.ID != current.result.AgentID || string(snapshot.Type) != current.result.AgentType {
-			return fmt.Errorf("registration does not match assigned agent %s and package type", current.result.AgentID)
-		}
-		if snapshot.Status != agents.AgentReady && snapshot.Status != agents.AgentWorking {
-			continue
-		}
-		if snapshot.Server.Validate() != nil {
-			return errors.New("spawned agent published invalid server metadata")
-		}
-		seen := make(map[string]bool, len(snapshot.Actions))
-		for _, definition := range snapshot.Actions {
-			if definition.Validate() != nil || seen[definition.Name] || (definition.Status != actions.Ready && definition.Status != actions.Unavailable && definition.Status != actions.Unknown) {
-				return errors.New("spawned agent published invalid action metadata")
-			}
-			seen[definition.Name] = true
 		}
 		if current.exited() {
 			return fmt.Errorf("agent %s exited during registration", current.result.AgentID)
@@ -251,4 +228,51 @@ func (m *Manager) observeRegistration(subscription comms.Subscription, current *
 		current.result.Actions = snapshot.Actions
 		return nil
 	}
+}
+
+// interruptOnExit calls cancel when done closes before the returned stop.
+func interruptOnExit(done <-chan struct{}, cancel context.CancelFunc) (stop func()) {
+	watchDone := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+			cancel()
+		case <-watchDone:
+		}
+	}()
+	return func() { close(watchDone) }
+}
+
+// currentRegistration selects valid, recent lifecycle messages from agentID.
+func currentRegistration(message messages.Message, agentID string) bool {
+	if message.AgentID != agentID || (message.Type != messages.AgentStarted && message.Type != messages.AgentHeartbeat) {
+		return false
+	}
+	return message.Validate() == nil && time.Since(message.CreatedAt) <= agents.DefaultHeartbeatTimeout
+}
+
+// readySnapshot decodes a registration for the assigned agent and reports
+// whether it announces a ready or working agent. Invalid metadata is an error.
+func readySnapshot(message messages.Message, agentID, agentType string) (agents.AgentSnapshot, bool, error) {
+	var snapshot agents.AgentSnapshot
+	if err := json.Unmarshal(message.Payload, &snapshot); err != nil {
+		return agents.AgentSnapshot{}, false, errors.New("spawned agent published invalid registration")
+	}
+	if snapshot.ID != agentID || string(snapshot.Type) != agentType {
+		return agents.AgentSnapshot{}, false, fmt.Errorf("registration does not match assigned agent %s and package type", agentID)
+	}
+	if snapshot.Status != agents.AgentReady && snapshot.Status != agents.AgentWorking {
+		return agents.AgentSnapshot{}, false, nil
+	}
+	if snapshot.Server.Validate() != nil {
+		return agents.AgentSnapshot{}, false, errors.New("spawned agent published invalid server metadata")
+	}
+	seen := make(map[string]bool, len(snapshot.Actions))
+	for _, definition := range snapshot.Actions {
+		if definition.Validate() != nil || seen[definition.Name] || (definition.Status != actions.Ready && definition.Status != actions.Unavailable && definition.Status != actions.Unknown) {
+			return agents.AgentSnapshot{}, false, errors.New("spawned agent published invalid action metadata")
+		}
+		seen[definition.Name] = true
+	}
+	return snapshot, true, nil
 }

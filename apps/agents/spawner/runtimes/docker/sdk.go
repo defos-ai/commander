@@ -199,22 +199,30 @@ func safeContainer(value container.InspectResponse, result Container) bool {
 		len(result.Networks) != 1 || !explicitNetwork(result.Networks[0]) || string(host.NetworkMode) != result.Networks[0] {
 		return false
 	}
-	if host.Privileged || len(host.CapAdd) != 0 || !slices.Contains(host.CapDrop, "ALL") ||
-		len(host.SecurityOpt) != 1 || (host.SecurityOpt[0] != "no-new-privileges" && host.SecurityOpt[0] != "no-new-privileges:true") {
-		return false
-	}
-	if len(host.Binds) != 0 || len(host.Mounts) != 0 || len(host.VolumesFrom) != 0 || len(value.Mounts) != 0 ||
-		len(host.PortBindings) != 0 || host.PublishAllPorts || len(host.Devices) != 0 || len(host.DeviceRequests) != 0 ||
-		len(host.DeviceCgroupRules) != 0 || len(host.Links) != 0 || len(host.ExtraHosts) != 0 {
-		return false
-	}
-	if host.PidMode != "" || host.IpcMode != container.IPCModePrivate || host.UTSMode != "" ||
-		host.UsernsMode != "" || host.CgroupnsMode != container.CgroupnsModePrivate ||
-		!host.RestartPolicy.IsNone() || host.AutoRemove || host.Init == nil || !*host.Init {
+	if !dropsPrivileges(host) || !hasNoHostAccess(value, host) || !hasPrivateNamespaces(host) {
 		return false
 	}
 	// Duplicate environment names have platform-dependent interpretations.
 	return len(result.Environment) == len(value.Config.Env)
+}
+
+func dropsPrivileges(host *container.HostConfig) bool {
+	return !host.Privileged && len(host.CapAdd) == 0 && slices.Contains(host.CapDrop, "ALL") &&
+		len(host.SecurityOpt) == 1 && (host.SecurityOpt[0] == "no-new-privileges" || host.SecurityOpt[0] == "no-new-privileges:true")
+}
+
+// hasNoHostAccess reports whether the container has no mounts, published
+// ports, devices, links or extra host entries.
+func hasNoHostAccess(value container.InspectResponse, host *container.HostConfig) bool {
+	return len(host.Binds) == 0 && len(host.Mounts) == 0 && len(host.VolumesFrom) == 0 && len(value.Mounts) == 0 &&
+		len(host.PortBindings) == 0 && !host.PublishAllPorts && len(host.Devices) == 0 && len(host.DeviceRequests) == 0 &&
+		len(host.DeviceCgroupRules) == 0 && len(host.Links) == 0 && len(host.ExtraHosts) == 0
+}
+
+func hasPrivateNamespaces(host *container.HostConfig) bool {
+	return host.PidMode == "" && host.IpcMode == container.IPCModePrivate && host.UTSMode == "" &&
+		host.UsernsMode == "" && host.CgroupnsMode == container.CgroupnsModePrivate &&
+		host.RestartPolicy.IsNone() && !host.AutoRemove && host.Init != nil && *host.Init
 }
 
 func dockerError(ctx context.Context, operation string, err error) error {

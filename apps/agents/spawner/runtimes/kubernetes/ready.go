@@ -25,15 +25,8 @@ func (m *Manager) waitReady(ctx context.Context, saved record, uid string, curre
 		if state.Gated {
 			return runtimes.Result{}, errors.New("Kubernetes Pod is still gated after activation")
 		}
-		if state.Phase == "Running" {
-			if instance.ContainerID == "" {
-				if err := m.confirmInstance(ctx, saved, pod, state); err != nil {
-					return runtimes.Result{}, err
-				}
-				instance = state
-			} else if !sameInstance(instance, state) {
-				return runtimes.Result{}, errors.New("Kubernetes container changed during registration; a replacement requires a new task")
-			}
+		if err := m.trackInstance(ctx, saved, pod, state, &instance); err != nil {
+			return runtimes.Result{}, err
 		}
 		if !registered {
 			select {
@@ -46,18 +39,7 @@ func (m *Manager) waitReady(ctx context.Context, saved record, uid string, curre
 			}
 		}
 		if registered && state.Phase == "Running" {
-			// Persistence and registration may take time; verify the same process
-			// once more before returning an observed readiness snapshot.
-			_, confirmed, err := m.inspect(ctx, saved, uid)
-			if err != nil {
-				return runtimes.Result{}, err
-			}
-			if confirmed.Gated || confirmed.Phase != "Running" || !sameInstance(instance, confirmed) {
-				return runtimes.Result{}, errors.New("Kubernetes Pod changed or stopped during registration")
-			}
-			result := cloneRegistrationResult(current.result)
-			result.RuntimeDetails = runtimes.KubernetesRuntimeDetails{Namespace: pod.Metadata.Namespace, PodName: pod.Metadata.Name, PodUID: uid}
-			return result, nil
+			return m.confirmReady(ctx, saved, uid, pod, instance, current)
 		}
 		select {
 		case <-ctx.Done():
@@ -70,6 +52,38 @@ func (m *Manager) waitReady(ctx context.Context, saved record, uid string, curre
 		case <-ticker.C:
 		}
 	}
+}
+
+// trackInstance confirms the first running instance and rejects any later
+// replacement container.
+func (m *Manager) trackInstance(ctx context.Context, saved record, pod Pod, state PodState, instance *PodState) error {
+	if state.Phase != "Running" {
+		return nil
+	}
+	if instance.ContainerID == "" {
+		if err := m.confirmInstance(ctx, saved, pod, state); err != nil {
+			return err
+		}
+		*instance = state
+	} else if !sameInstance(*instance, state) {
+		return errors.New("Kubernetes container changed during registration; a replacement requires a new task")
+	}
+	return nil
+}
+
+func (m *Manager) confirmReady(ctx context.Context, saved record, uid string, pod Pod, instance PodState, current *observation) (runtimes.Result, error) {
+	// Persistence and registration may take time; verify the same process
+	// once more before returning an observed readiness snapshot.
+	_, confirmed, err := m.inspect(ctx, saved, uid)
+	if err != nil {
+		return runtimes.Result{}, err
+	}
+	if confirmed.Gated || confirmed.Phase != "Running" || !sameInstance(instance, confirmed) {
+		return runtimes.Result{}, errors.New("Kubernetes Pod changed or stopped during registration")
+	}
+	result := cloneRegistrationResult(current.result)
+	result.RuntimeDetails = runtimes.KubernetesRuntimeDetails{Namespace: pod.Metadata.Namespace, PodName: pod.Metadata.Name, PodUID: uid}
+	return result, nil
 }
 
 func sameInstance(a, b PodState) bool {

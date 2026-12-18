@@ -9,48 +9,19 @@ import (
 )
 
 func (p *Provider) Control(ctx context.Context, request sessions.Control) (sessions.Session, error) {
-	if err := request.Validate(); err != nil {
+	if err := validateControl(request); err != nil {
 		return sessions.Session{}, err
 	}
-	if request.Method == "abandon" {
-		return sessions.Session{}, errors.New("abandonment is controller-owned")
-	}
-	if request.HasCreation() {
-		if err := request.Claim().Validate(); err != nil {
-			return sessions.Session{}, err
-		}
-	}
 	p.mu.Lock()
-	item := p.records[request.ID]
-	if item == nil && request.Method == "close" && request.HasCreation() {
-		item = newRecord(request.Claim())
-		p.records[request.ID] = item
-	}
-	if item == nil {
-		p.mu.Unlock()
-		return sessions.Session{}, sessions.ErrUnknownSession
-	}
-	if item.claim.Reference != request.Reference || request.HasCreation() && item.claim != request.Claim() {
-		p.mu.Unlock()
-		return sessions.Session{}, sessions.ErrConflict
-	}
-	if err := ctx.Err(); err != nil {
+	item, err := p.controlRecord(ctx, request)
+	if err != nil {
 		p.mu.Unlock()
 		return sessions.Session{}, err
 	}
 	if request.Method != "close" {
-		if request.Method == "verify" && !item.closing && item.session.State == "connected" {
-			if _, err := item.workspace.Source(); err != nil {
-				p.mu.Unlock()
-				return sessions.Session{}, err
-			}
-			now := time.Now().UTC()
-			item.session.VerifiedAt = &now
-			p.changed(item)
-		}
-		observed := item.session.Clone()
+		observed, err := p.observeControl(item, request.Method)
 		p.mu.Unlock()
-		return observed, nil
+		return observed, err
 	}
 	// Fence starts before waiting: an expired close must not reopen this claim.
 	item.closing = true
@@ -70,6 +41,55 @@ func (p *Provider) Control(ctx context.Context, request sessions.Control) (sessi
 	defer p.mu.Unlock()
 	if item.session.State != "closed" {
 		item.session.State, item.session.Busy = "closed", false
+		p.changed(item)
+	}
+	return item.session.Clone(), nil
+}
+
+func validateControl(request sessions.Control) error {
+	if err := request.Validate(); err != nil {
+		return err
+	}
+	if request.Method == "abandon" {
+		return errors.New("abandonment is controller-owned")
+	}
+	if request.HasCreation() {
+		if err := request.Claim().Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// controlRecord finds the claimed record, creating one only for a close that
+// carries its creation claim. The caller must hold p.mu.
+func (p *Provider) controlRecord(ctx context.Context, request sessions.Control) (*record, error) {
+	item := p.records[request.ID]
+	if item == nil && request.Method == "close" && request.HasCreation() {
+		item = newRecord(request.Claim())
+		p.records[request.ID] = item
+	}
+	if item == nil {
+		return nil, sessions.ErrUnknownSession
+	}
+	if item.claim.Reference != request.Reference || request.HasCreation() && item.claim != request.Claim() {
+		return nil, sessions.ErrConflict
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return item, nil
+}
+
+// observeControl returns the session, first rechecking a connected workspace
+// for verify. The caller must hold p.mu.
+func (p *Provider) observeControl(item *record, method string) (sessions.Session, error) {
+	if method == "verify" && !item.closing && item.session.State == "connected" {
+		if _, err := item.workspace.Source(); err != nil {
+			return sessions.Session{}, err
+		}
+		now := time.Now().UTC()
+		item.session.VerifiedAt = &now
 		p.changed(item)
 	}
 	return item.session.Clone(), nil

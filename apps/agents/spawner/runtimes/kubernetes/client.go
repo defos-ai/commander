@@ -350,27 +350,12 @@ func (w *Watch) Next() (Event, error) {
 	}
 	err := w.decoder.Decode(&message)
 	if err != nil || w.limit.N == 0 {
-		result := ErrInvalidResponse
-		if w.ctx.Err() != nil {
-			result = w.ctx.Err()
-		} else if errors.Is(err, context.Canceled) {
-			result = context.Canceled
-		} else if errors.Is(err, context.DeadlineExceeded) {
-			result = context.DeadlineExceeded
-		} else if err == io.EOF && w.limit.N > 0 {
-			result = io.EOF
-		}
+		result := w.decodeError(err)
 		w.Close()
 		return Event{}, result
 	}
 	if message.Type == "ERROR" {
-		var status struct {
-			Code int `json:"code"`
-		}
-		err := ErrInvalidResponse
-		if json.Unmarshal(message.Object, &status) == nil && status.Code >= 400 && status.Code <= 599 {
-			err = statusError(status.Code)
-		}
+		err := watchEventError(message.Object)
 		w.Close()
 		return Event{}, err
 	}
@@ -389,6 +374,33 @@ func (w *Watch) Next() (Event, error) {
 		return Event{}, ErrInvalidResponse
 	}
 	return Event{Type: message.Type, Pod: pod}, nil
+}
+
+// decodeError classifies a failed or size-exhausted decode; read it before Close
+// cancels the watch context.
+func (w *Watch) decodeError(err error) error {
+	result := ErrInvalidResponse
+	if w.ctx.Err() != nil {
+		result = w.ctx.Err()
+	} else if errors.Is(err, context.Canceled) {
+		result = context.Canceled
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		result = context.DeadlineExceeded
+	} else if err == io.EOF && w.limit.N > 0 {
+		result = io.EOF
+	}
+	return result
+}
+
+func watchEventError(object json.RawMessage) error {
+	var status struct {
+		Code int `json:"code"`
+	}
+	err := ErrInvalidResponse
+	if json.Unmarshal(object, &status) == nil && status.Code >= 400 && status.Code <= 599 {
+		err = statusError(status.Code)
+	}
+	return err
 }
 
 func (w *Watch) Close() error {

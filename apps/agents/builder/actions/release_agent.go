@@ -123,26 +123,8 @@ func (a *ReleaseAgent) release(ctx context.Context, input ReleaseAgentInput, sav
 		return action.Result{}, errors.New("the repository needs an active make-release.yml workflow on its default branch")
 	}
 	intent := releaseIntent{Input: input, RepositoryID: repository.ID, WorkflowID: workflow.ID, Branch: repository.DefaultBranch}
-	if found {
-		if !reflect.DeepEqual(saved, intent) {
-			return action.Result{}, errors.New("release repository, workflow or default branch changed; inspect before retrying")
-		}
-	} else {
-		if input.WorkflowRunID == 0 {
-			sha, err := client.GetCommit(ctx, input.Repository, repository.DefaultBranch)
-			if err != nil {
-				return action.Result{}, err
-			}
-			if sha != input.CommitSHA {
-				return action.Result{}, errors.New("the default branch differs from the approved source commit; review it before releasing")
-			}
-			if err := client.VerifyWorkflow(ctx, input.Repository, input.CommitSHA); err != nil {
-				return action.Result{}, err
-			}
-		}
-		if err := saveReleaseCheckpoint(ctx, "release-intent", intent); err != nil {
-			return action.Result{}, err
-		}
+	if err := confirmReleaseIntent(ctx, client, saved, found, intent); err != nil {
+		return action.Result{}, err
 	}
 	output := ReleaseAgentOutput{Repository: input.Repository, CommitSHA: input.CommitSHA, Version: input.Version, AgentType: input.AgentType, Visibility: "public"}
 	if repository.Private {
@@ -160,6 +142,32 @@ func (a *ReleaseAgent) release(ctx context.Context, input ReleaseAgentInput, sav
 		}
 	}
 	return observeRelease(ctx, client, intent, runID, output, commandID)
+}
+
+// confirmReleaseIntent requires a retry to match the saved intent. A new
+// dispatch first checks the default branch and workflow at the approved commit;
+// a supplied workflow_run_id skips those checks. The intent is saved first.
+func confirmReleaseIntent(ctx context.Context, client github.Client, saved releaseIntent, found bool, intent releaseIntent) error {
+	if found {
+		if !reflect.DeepEqual(saved, intent) {
+			return errors.New("release repository, workflow or default branch changed; inspect before retrying")
+		}
+		return nil
+	}
+	input := intent.Input
+	if input.WorkflowRunID == 0 {
+		sha, err := client.GetCommit(ctx, input.Repository, intent.Branch)
+		if err != nil {
+			return err
+		}
+		if sha != input.CommitSHA {
+			return errors.New("the default branch differs from the approved source commit; review it before releasing")
+		}
+		if err := client.VerifyWorkflow(ctx, input.Repository, input.CommitSHA); err != nil {
+			return err
+		}
+	}
+	return saveReleaseCheckpoint(ctx, "release-intent", intent)
 }
 
 func validateReleaseInput(input ReleaseAgentInput) error {
@@ -264,53 +272,88 @@ func observeRelease(ctx context.Context, client github.Client, intent releaseInt
 		if err != nil {
 			return action.Result{}, err
 		}
-		if run.ID != runID || run.WorkflowID != intent.WorkflowID || run.HeadSHA != intent.Input.CommitSHA || run.Event != "workflow_dispatch" || run.RepositoryID != intent.RepositoryID || run.HeadBranch != intent.Branch {
-			return action.Result{}, errors.New("release workflow run does not match the approved repository, workflow and source commit")
-		}
-		requestID, matches := strings.CutPrefix(run.DisplayTitle, "Release agent "+intent.Input.Version+" ")
-		if !matches || !id.Valid(requestID) || !poll && requestID != commandID {
-			return action.Result{}, errors.New("release workflow run does not identify the requested version and release request")
+		if err := checkReleaseRun(run, intent, runID, poll, commandID); err != nil {
+			return action.Result{}, err
 		}
 		if run.Status == "completed" {
-			if run.Conclusion != "success" {
-				output.Status = "failed"
-				switch run.Conclusion {
-				case "failure", "cancelled", "timed_out", "action_required", "neutral", "skipped", "stale", "startup_failure":
-					output.Conclusion = run.Conclusion
-				}
-				return action.JSONResult(output)
-			}
-			if err := client.VerifyRelease(ctx, intent.Input.Repository, intent.Input.Version, intent.Input.CommitSHA, intent.Input.AgentType); err != nil {
-				return action.Result{}, err
-			}
-			output.Status = "released"
-			output.Package = "github.com/" + intent.Input.Repository + "@" + intent.Input.Version
-			output.ReleaseURL = "https://github.com/" + intent.Input.Repository + "/releases/tag/" + intent.Input.Version
-			return action.JSONResult(output)
+			return completedRelease(ctx, client, intent, run, output)
 		}
-		switch run.Status {
-		case "queued", "in_progress", "waiting", "pending", "requested":
-		default:
+		if !activeReleaseStatus(run.Status) {
 			return action.Result{}, errors.New("GitHub returned an unknown release workflow status")
 		}
 		if !poll || !time.Now().Before(deadline) {
-			output.Status = "pending"
-			result, err := action.JSONResult(output)
-			if err != nil {
-				return action.Result{}, err
-			}
-			next := intent.Input
-			next.WorkflowRunID = runID
-			input, _ := json.Marshal(next)
-			result.NextActions = []action.NextAction{{ActionName: ReleaseAgentName, Input: input, Reason: "Wait for this release workflow and verify its published package; observe the same run without dispatching another."}}
-			return result, nil
+			return pendingRelease(intent, runID, output)
 		}
-		timer := time.NewTimer(10 * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return action.Result{}, ctx.Err()
-		case <-timer.C:
+		if err := waitForReleasePoll(ctx); err != nil {
+			return action.Result{}, err
 		}
+	}
+}
+
+// checkReleaseRun requires the run to belong to the saved intent. A first
+// observation must also carry this execution's request ID; a status check
+// accepts any valid request ID for the requested version.
+func checkReleaseRun(run github.WorkflowRun, intent releaseIntent, runID int64, poll bool, commandID string) error {
+	if run.ID != runID || run.WorkflowID != intent.WorkflowID || run.HeadSHA != intent.Input.CommitSHA || run.Event != "workflow_dispatch" || run.RepositoryID != intent.RepositoryID || run.HeadBranch != intent.Branch {
+		return errors.New("release workflow run does not match the approved repository, workflow and source commit")
+	}
+	requestID, matches := strings.CutPrefix(run.DisplayTitle, "Release agent "+intent.Input.Version+" ")
+	if !matches || !id.Valid(requestID) || !poll && requestID != commandID {
+		return errors.New("release workflow run does not identify the requested version and release request")
+	}
+	return nil
+}
+
+// completedRelease reports a failed run, or verifies the published release
+// before returning its package reference.
+func completedRelease(ctx context.Context, client github.Client, intent releaseIntent, run github.WorkflowRun, output ReleaseAgentOutput) (action.Result, error) {
+	if run.Conclusion != "success" {
+		output.Status = "failed"
+		switch run.Conclusion {
+		case "failure", "cancelled", "timed_out", "action_required", "neutral", "skipped", "stale", "startup_failure":
+			output.Conclusion = run.Conclusion
+		}
+		return action.JSONResult(output)
+	}
+	if err := client.VerifyRelease(ctx, intent.Input.Repository, intent.Input.Version, intent.Input.CommitSHA, intent.Input.AgentType); err != nil {
+		return action.Result{}, err
+	}
+	output.Status = "released"
+	output.Package = "github.com/" + intent.Input.Repository + "@" + intent.Input.Version
+	output.ReleaseURL = "https://github.com/" + intent.Input.Repository + "/releases/tag/" + intent.Input.Version
+	return action.JSONResult(output)
+}
+
+func activeReleaseStatus(status string) bool {
+	switch status {
+	case "queued", "in_progress", "waiting", "pending", "requested":
+		return true
+	default:
+		return false
+	}
+}
+
+// pendingRelease proposes a status check that observes the same run.
+func pendingRelease(intent releaseIntent, runID int64, output ReleaseAgentOutput) (action.Result, error) {
+	output.Status = "pending"
+	result, err := action.JSONResult(output)
+	if err != nil {
+		return action.Result{}, err
+	}
+	next := intent.Input
+	next.WorkflowRunID = runID
+	input, _ := json.Marshal(next)
+	result.NextActions = []action.NextAction{{ActionName: ReleaseAgentName, Input: input, Reason: "Wait for this release workflow and verify its published package; observe the same run without dispatching another."}}
+	return result, nil
+}
+
+func waitForReleasePoll(ctx context.Context) error {
+	timer := time.NewTimer(10 * time.Second)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
