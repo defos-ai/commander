@@ -46,28 +46,9 @@ func ValidateRelease(ctx context.Context, goTool, source, scratch string, env []
 		return PackageMetadata{}, errors.New("release validation cannot open the generated source")
 	}
 	defer root.Close()
-	var agentSource []byte
-	for _, name := range []string{
-		"agent.go", "go.mod", "LICENSE", "README.md", "AGENTS.md",
-		"docker/Dockerfile", ".github/scripts/release.go",
-		".github/workflows/make-release.yml", ".github/workflows/test.yml",
-		".github/workflows/build-binaries.yml", ".github/workflows/push.yml", ".github/workflows/push-stable.yml",
-	} {
-		if err := ctx.Err(); err != nil {
-			return PackageMetadata{}, err
-		}
-		data, err := readReleaseFile(root, name, 1<<20)
-		if err != nil {
-			return PackageMetadata{}, fmt.Errorf("release validation requires a nonempty regular %s of at most 1 MiB", name)
-		}
-		if name == "agent.go" {
-			agentSource = data
-		}
-		if name == ".github/workflows/make-release.yml" {
-			if err := releaseworkflow.Validate(data); err != nil {
-				return PackageMetadata{}, err
-			}
-		}
+	agentSource, err := readReleaseSources(ctx, root)
+	if err != nil {
+		return PackageMetadata{}, err
 	}
 	agentType, err := releaseAgentType(agentSource)
 	if err != nil {
@@ -77,10 +58,52 @@ func ValidateRelease(ctx context.Context, goTool, source, scratch string, env []
 	if err != nil {
 		return PackageMetadata{}, err
 	}
+	binary, image, err := releaseHelperMetadata(ctx, goTool, source, env, agentType)
+	if err != nil {
+		return PackageMetadata{}, err
+	}
+	if err := validateReleaseManifest(ctx, goTool, source, scratch, env, agentType, binary, image, definitions); err != nil {
+		return PackageMetadata{}, err
+	}
+	return PackageMetadata{AgentType: agentType, ModulePath: module, Binary: binary}, nil
+}
+
+// readReleaseSources requires every generated release file, validates the
+// release workflow contract and returns agent.go.
+func readReleaseSources(ctx context.Context, root *os.Root) ([]byte, error) {
+	var agentSource []byte
+	for _, name := range []string{
+		"agent.go", "go.mod", "LICENSE", "README.md", "AGENTS.md",
+		"docker/Dockerfile", ".github/scripts/release.go",
+		".github/workflows/make-release.yml", ".github/workflows/test.yml",
+		".github/workflows/build-binaries.yml", ".github/workflows/push.yml", ".github/workflows/push-stable.yml",
+	} {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		data, err := readReleaseFile(root, name, 1<<20)
+		if err != nil {
+			return nil, fmt.Errorf("release validation requires a nonempty regular %s of at most 1 MiB", name)
+		}
+		if name == "agent.go" {
+			agentSource = data
+		}
+		if name == ".github/workflows/make-release.yml" {
+			if err := releaseworkflow.Validate(data); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return agentSource, nil
+}
+
+// releaseHelperMetadata runs the generated release helper and returns the
+// binary and image names it must report for agentType.
+func releaseHelperMetadata(ctx context.Context, goTool, source string, env []string, agentType string) (string, string, error) {
 	output, err := CommandOutput(ctx, "Release metadata", goTool, source, env,
 		"run", "./.github/scripts/release.go", "metadata", "--version", releaseCheckVersion, "--repository", releaseCheckRepository)
 	if err != nil {
-		return PackageMetadata{}, err
+		return "", "", err
 	}
 	var metadata struct {
 		Version string `json:"version"`
@@ -89,17 +112,14 @@ func ValidateRelease(ctx context.Context, goTool, source, scratch string, env []
 		Image   string `json:"image"`
 	}
 	if err := decodeReleaseJSON(output, &metadata, true); err != nil {
-		return PackageMetadata{}, errors.New("release helper metadata must contain only version, type, binary and image")
+		return "", "", errors.New("release helper metadata must contain only version, type, binary and image")
 	}
 	binary := "commander-" + agentType
 	image := "ghcr.io/release-check/" + binary
 	if metadata.Version != releaseCheckVersion || metadata.Type != agentType || metadata.Binary != binary || metadata.Image != image || !filepath.IsLocal(metadata.Binary) || filepath.Base(metadata.Binary) != metadata.Binary {
-		return PackageMetadata{}, errors.New("release helper metadata must match AgentType, commander-<type> binary and the requested repository owner")
+		return "", "", errors.New("release helper metadata must match AgentType, commander-<type> binary and the requested repository owner")
 	}
-	if err := validateReleaseManifest(ctx, goTool, source, scratch, env, agentType, binary, image, definitions); err != nil {
-		return PackageMetadata{}, err
-	}
-	return PackageMetadata{AgentType: agentType, ModulePath: module, Binary: binary}, nil
+	return binary, image, nil
 }
 
 func readReleaseFile(root *os.Root, name string, limit int64) ([]byte, error) {
@@ -136,22 +156,10 @@ func releaseAgentType(data []byte) (string, error) {
 			continue
 		}
 		for _, specification := range decl.Specs {
-			spec := specification.(*ast.ValueSpec)
-			for index, name := range spec.Names {
-				if name.Name != "AgentType" {
-					continue
-				}
-				if value != "" || index >= len(spec.Values) {
-					return "", invalid
-				}
-				literal, ok := spec.Values[index].(*ast.BasicLit)
-				if !ok || literal.Kind != token.STRING {
-					return "", invalid
-				}
-				value, err = strconv.Unquote(literal.Value)
-				if err != nil || !id.ValidType(value) || value == "example-agent" {
-					return "", invalid
-				}
+			var valid bool
+			value, valid = specAgentType(specification.(*ast.ValueSpec), value)
+			if !valid {
+				return "", invalid
 			}
 		}
 	}
@@ -159,6 +167,29 @@ func releaseAgentType(data []byte) (string, error) {
 		return "", invalid
 	}
 	return value, nil
+}
+
+// specAgentType returns value updated by any AgentType in spec. It reports
+// false for a duplicate, missing or non-literal value, or an invalid type.
+func specAgentType(spec *ast.ValueSpec, value string) (string, bool) {
+	for index, name := range spec.Names {
+		if name.Name != "AgentType" {
+			continue
+		}
+		if value != "" || index >= len(spec.Values) {
+			return "", false
+		}
+		literal, ok := spec.Values[index].(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return "", false
+		}
+		unquoted, err := strconv.Unquote(literal.Value)
+		if err != nil || !id.ValidType(unquoted) || unquoted == "example-agent" {
+			return "", false
+		}
+		value = unquoted
+	}
+	return value, true
 }
 
 func releaseModule(ctx context.Context, goTool, source string, env []string) (string, error) {

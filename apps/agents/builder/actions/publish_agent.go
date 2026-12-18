@@ -255,17 +255,9 @@ func (a *PublishAgent) intent(ctx context.Context, input PublishAgentInput) (pub
 }
 
 func (a *PublishAgent) publish(ctx context.Context, command git.Command, source string, intent publicationIntent, token []byte) (action.Result, error) {
-	data, found, err := action.LoadCheckpoint(ctx, "publication-repository")
+	saved, found, err := loadPublicationRepository(ctx)
 	if err != nil {
 		return action.Result{}, err
-	}
-	var saved struct {
-		ID int64 `json:"id"`
-	}
-	if found {
-		if json.Unmarshal(data, &saved) != nil || saved.ID <= 0 {
-			return action.Result{}, errors.New("invalid publication repository checkpoint")
-		}
 	}
 	client := github.Client{Token: token}
 	repository, err := client.GetRepository(ctx, intent.Input.Repository)
@@ -278,37 +270,71 @@ func (a *PublishAgent) publish(ctx context.Context, command git.Command, source 
 	if repository.Private != (intent.Input.Visibility == "private") {
 		return action.Result{}, errors.New("existing repository visibility differs; publish-agent never changes it")
 	}
-	if found {
-		if saved.ID != repository.ID {
-			return action.Result{}, errors.New("publication repository identity changed; inspect before retrying")
-		}
-	} else {
-		saved.ID = repository.ID
-		data, _ := json.Marshal(saved)
-		if err := action.SaveCheckpoint(ctx, "publication-repository", data); err != nil {
-			return action.Result{}, err
-		}
-	}
-	refs, err := command.RemoteRefs(ctx, intent.Input.Repository, token)
-	if err != nil {
+	if err := confirmPublicationRepository(ctx, saved, found, repository.ID); err != nil {
 		return action.Result{}, err
 	}
-	if len(refs) == 0 {
-		pushErr := command.PushSnapshot(ctx, source, intent.Input.Repository, token)
-		refs, err = command.RemoteRefs(ctx, intent.Input.Repository, token)
-		if err != nil || refs["refs/heads/main"] != intent.CommitSHA {
-			if pushErr != nil {
-				return action.Result{}, fmt.Errorf("publication outcome may be uncertain; inspect the repository before a new publication: %w", pushErr)
-			}
-			if ctx.Err() != nil {
-				return action.Result{}, fmt.Errorf("publication outcome may be uncertain; inspect the repository before a new publication: %w", ctx.Err())
-			}
-			return action.Result{}, errors.New("publication commit could not be confirmed; inspect the repository before a new publication")
-		}
+	refs, err := pushToEmptyRepository(ctx, command, source, intent, token)
+	if err != nil {
+		return action.Result{}, err
 	}
 	if refs["refs/heads/main"] != intent.CommitSHA {
 		return action.Result{}, errors.New("repository already contains different history; choose a new or empty repository")
 	}
 	url := "https://github.com/" + repository.FullName
 	return action.JSONResult(PublishAgentOutput{RepositoryURL: url, CommitURL: url + "/commit/" + intent.CommitSHA, CommitSHA: intent.CommitSHA, Visibility: intent.Input.Visibility, Branch: "main"})
+}
+
+type publicationRepository struct {
+	ID int64 `json:"id"`
+}
+
+func loadPublicationRepository(ctx context.Context) (publicationRepository, bool, error) {
+	data, found, err := action.LoadCheckpoint(ctx, "publication-repository")
+	if err != nil {
+		return publicationRepository{}, false, err
+	}
+	var saved publicationRepository
+	if found {
+		if json.Unmarshal(data, &saved) != nil || saved.ID <= 0 {
+			return publicationRepository{}, false, errors.New("invalid publication repository checkpoint")
+		}
+	}
+	return saved, found, nil
+}
+
+// confirmPublicationRepository requires a retried publication to reach the same
+// repository, or saves the first repository identity before any push.
+func confirmPublicationRepository(ctx context.Context, saved publicationRepository, found bool, repositoryID int64) error {
+	if found {
+		if saved.ID != repositoryID {
+			return errors.New("publication repository identity changed; inspect before retrying")
+		}
+		return nil
+	}
+	saved.ID = repositoryID
+	data, _ := json.Marshal(saved)
+	return action.SaveCheckpoint(ctx, "publication-repository", data)
+}
+
+// pushToEmptyRepository pushes the snapshot only when the remote has no refs
+// and returns the remote refs. A push that cannot be confirmed is uncertain.
+func pushToEmptyRepository(ctx context.Context, command git.Command, source string, intent publicationIntent, token []byte) (map[string]string, error) {
+	refs, err := command.RemoteRefs(ctx, intent.Input.Repository, token)
+	if err != nil {
+		return nil, err
+	}
+	if len(refs) == 0 {
+		pushErr := command.PushSnapshot(ctx, source, intent.Input.Repository, token)
+		refs, err = command.RemoteRefs(ctx, intent.Input.Repository, token)
+		if err != nil || refs["refs/heads/main"] != intent.CommitSHA {
+			if pushErr != nil {
+				return nil, fmt.Errorf("publication outcome may be uncertain; inspect the repository before a new publication: %w", pushErr)
+			}
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("publication outcome may be uncertain; inspect the repository before a new publication: %w", ctx.Err())
+			}
+			return nil, errors.New("publication commit could not be confirmed; inspect the repository before a new publication")
+		}
+	}
+	return refs, nil
 }

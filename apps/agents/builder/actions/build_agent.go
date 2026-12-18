@@ -128,24 +128,9 @@ func (a *BuildAgent) Discover(ctx context.Context, env environment.Environment, 
 }
 
 func (a *BuildAgent) Run(ctx context.Context, raw json.RawMessage) (action.Result, error) {
-	if err := ctx.Err(); err != nil {
+	input, tools, err := a.prepare(ctx, raw)
+	if err != nil {
 		return action.Result{}, err
-	}
-	if err := a.Check(); err != nil {
-		return action.Result{}, err
-	}
-	var input BuildAgentInput
-	if err := action.DecodeInput(raw, &input); err != nil {
-		return action.Result{}, err
-	}
-	if err := input.Validate(); err != nil {
-		return action.Result{}, err
-	}
-	tools := a.tools.Load()
-	if tools == nil || !process.Available(tools.codex) || !process.Available(tools.goTool) {
-		a.tools.Store(nil)
-		a.SetStatus(action.Unknown)
-		return action.Result{}, errors.New("build tools changed; run discovery again")
 	}
 	binding, err := action.UseSession(ctx)
 	if err != nil {
@@ -177,62 +162,9 @@ func (a *BuildAgent) Run(ctx context.Context, raw json.RawMessage) (action.Resul
 	if err != nil {
 		return action.Result{}, err
 	}
-	if err := action.RunWithProgress(ctx, "Codex generation", func() error {
-		return build.RunCodex(ctx, tools.codex, source, scratch, env, key, input.Instructions, input.Actions)
-	}); err != nil {
-		return action.Result{}, err
-	}
-	// Check the original directory again: generated files cannot redirect later
-	// verification or artifact reads to another workspace through a symlink.
-	if _, err := workspace.Source(); err != nil {
-		return action.Result{}, err
-	}
-	if err := action.RunWithProgress(ctx, "Go tests", func() error {
-		return build.RunCommand(ctx, "Go tests", tools.goTool, source, env, nil, "test", "-count=1", "-timeout=2m", "./...")
-	}); err != nil {
-		return action.Result{}, err
-	}
-	binary := filepath.Join(scratch, "agent")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
-	if err := action.RunWithProgress(ctx, "Go build", func() error {
-		return build.RunCommand(ctx, "Go build", tools.goTool, source, env, nil, "build", "-o", binary, "./cmd")
-	}); err != nil {
-		return action.Result{}, err
-	}
-	if _, err := workspace.Source(); err != nil {
-		return action.Result{}, err
-	}
-	var metadata build.PackageMetadata
-	if err := action.RunWithProgress(ctx, "Release structure validation", func() error {
-		var validationErr error
-		metadata, validationErr = build.ValidateRelease(ctx, tools.goTool, source, scratch, env, input.Actions)
-		return validationErr
-	}); err != nil {
-		return action.Result{}, err
-	}
-	if _, err := workspace.Source(); err != nil {
-		return action.Result{}, err
-	}
-	if err := action.RunWithProgress(ctx, "Registered action validation", func() error {
-		return build.ValidateRegistration(ctx, tools.goTool, source, scratch, env, metadata, input.Actions)
-	}); err != nil {
-		return action.Result{}, err
-	}
-	if _, err := workspace.Source(); err != nil {
-		return action.Result{}, err
-	}
-	var archive []byte
-	var count int
-	if err := action.RunWithProgress(ctx, "Source archive preparation", func() error {
-		var archiveErr error
-		archive, count, archiveErr = build.ArchiveSource(ctx, source, key)
-		return archiveErr
-	}); err != nil {
-		return action.Result{}, err
-	}
-	if err := ctx.Err(); err != nil {
+	job := buildJob{tools: tools, workspace: workspace, source: source, scratch: scratch, env: env, key: key, input: input}
+	metadata, archive, count, err := job.run(ctx)
+	if err != nil {
 		return action.Result{}, err
 	}
 	result, err := action.JSONResult(BuildAgentOutput{
@@ -244,4 +176,121 @@ func (a *BuildAgent) Run(ctx context.Context, raw json.RawMessage) (action.Resul
 	}
 	result.Artifacts = []action.Artifact{{Name: "Agent source", Files: []artifacts.FileSource{{Name: "source.tar.gz", MediaType: "application/gzip", Data: archive}}}}
 	return result, nil
+}
+
+// prepare checks readiness and strict input before any session or secret is
+// acquired. Tools that disappeared since discovery reset readiness.
+func (a *BuildAgent) prepare(ctx context.Context, raw json.RawMessage) (BuildAgentInput, *buildTools, error) {
+	if err := ctx.Err(); err != nil {
+		return BuildAgentInput{}, nil, err
+	}
+	if err := a.Check(); err != nil {
+		return BuildAgentInput{}, nil, err
+	}
+	var input BuildAgentInput
+	if err := action.DecodeInput(raw, &input); err != nil {
+		return BuildAgentInput{}, nil, err
+	}
+	if err := input.Validate(); err != nil {
+		return BuildAgentInput{}, nil, err
+	}
+	tools := a.tools.Load()
+	if tools == nil || !process.Available(tools.codex) || !process.Available(tools.goTool) {
+		a.tools.Store(nil)
+		a.SetStatus(action.Unknown)
+		return BuildAgentInput{}, nil, errors.New("build tools changed; run discovery again")
+	}
+	return input, tools, nil
+}
+
+// buildJob holds one build's acquired workspace, scratch directory, clean
+// environment and key; Run owns their release and cleanup.
+type buildJob struct {
+	tools     *buildTools
+	workspace workspaces.Workspace
+	source    string
+	scratch   string
+	env       []string
+	key       []byte
+	input     BuildAgentInput
+}
+
+func (j buildJob) run(ctx context.Context) (build.PackageMetadata, []byte, int, error) {
+	if err := j.generate(ctx); err != nil {
+		return build.PackageMetadata{}, nil, 0, err
+	}
+	metadata, err := j.verify(ctx)
+	if err != nil {
+		return build.PackageMetadata{}, nil, 0, err
+	}
+	var archive []byte
+	var count int
+	if err := action.RunWithProgress(ctx, "Source archive preparation", func() error {
+		var archiveErr error
+		archive, count, archiveErr = build.ArchiveSource(ctx, j.source, j.key)
+		return archiveErr
+	}); err != nil {
+		return build.PackageMetadata{}, nil, 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return build.PackageMetadata{}, nil, 0, err
+	}
+	return metadata, archive, count, nil
+}
+
+// generate runs Codex, then Go tests and build of the generated source.
+func (j buildJob) generate(ctx context.Context) error {
+	if err := action.RunWithProgress(ctx, "Codex generation", func() error {
+		return build.RunCodex(ctx, j.tools.codex, j.source, j.scratch, j.env, j.key, j.input.Instructions, j.input.Actions)
+	}); err != nil {
+		return err
+	}
+	// Check the original directory again: generated files cannot redirect later
+	// verification or artifact reads to another workspace through a symlink.
+	if _, err := j.workspace.Source(); err != nil {
+		return err
+	}
+	if err := action.RunWithProgress(ctx, "Go tests", func() error {
+		return build.RunCommand(ctx, "Go tests", j.tools.goTool, j.source, j.env, nil, "test", "-count=1", "-timeout=2m", "./...")
+	}); err != nil {
+		return err
+	}
+	binary := filepath.Join(j.scratch, "agent")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	if err := action.RunWithProgress(ctx, "Go build", func() error {
+		return build.RunCommand(ctx, "Go build", j.tools.goTool, j.source, j.env, nil, "build", "-o", binary, "./cmd")
+	}); err != nil {
+		return err
+	}
+	if _, err := j.workspace.Source(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// verify checks release structure and registered actions, rechecking the
+// workspace directory after each stage.
+func (j buildJob) verify(ctx context.Context) (build.PackageMetadata, error) {
+	var metadata build.PackageMetadata
+	if err := action.RunWithProgress(ctx, "Release structure validation", func() error {
+		var validationErr error
+		metadata, validationErr = build.ValidateRelease(ctx, j.tools.goTool, j.source, j.scratch, j.env, j.input.Actions)
+		return validationErr
+	}); err != nil {
+		return build.PackageMetadata{}, err
+	}
+	if _, err := j.workspace.Source(); err != nil {
+		return build.PackageMetadata{}, err
+	}
+	if err := action.RunWithProgress(ctx, "Registered action validation", func() error {
+		return build.ValidateRegistration(ctx, j.tools.goTool, j.source, j.scratch, j.env, metadata, j.input.Actions)
+	}); err != nil {
+		return build.PackageMetadata{}, err
+	}
+	if _, err := j.workspace.Source(); err != nil {
+		return build.PackageMetadata{}, err
+	}
+	return metadata, nil
 }

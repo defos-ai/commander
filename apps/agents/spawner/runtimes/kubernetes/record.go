@@ -33,6 +33,14 @@ func (r record) spec() Spec {
 		AgentType: r.AgentType, Package: r.Package, Image: r.Image}
 }
 
+// launchRecordOwned reports whether saved belongs to the current command
+// execution, whose operation and task IDs must be both absent or both valid.
+func launchRecordOwned(saved record, requestID string, execution action.Execution, active bool) bool {
+	return saved.Runtime == runtimes.RuntimeKubernetes && saved.RequestID == requestID && active &&
+		requestID == "command:"+execution.CommandID &&
+		(execution.OperationID == "" && execution.TaskID == "" || id.Valid(execution.OperationID) && id.Valid(execution.TaskID))
+}
+
 func (m *Manager) readRecord(ctx context.Context, requestID, reference string) (record, bool, error) {
 	data, found, err := action.LoadCheckpoint(ctx, "launch-intent")
 	if err != nil || !found {
@@ -41,9 +49,7 @@ func (m *Manager) readRecord(ctx context.Context, requestID, reference string) (
 	invalid := errors.New("Kubernetes launch record is invalid or incomplete; refusing another Pod")
 	var saved record
 	execution, active := action.ExecutionFromContext(ctx)
-	if decodeCheckpoint(data, &saved) != nil || saved.Runtime != runtimes.RuntimeKubernetes ||
-		saved.RequestID != requestID || !active || requestID != "command:"+execution.CommandID ||
-		(execution.OperationID != "" || execution.TaskID != "") && (!id.Valid(execution.OperationID) || !id.Valid(execution.TaskID)) || validatePodLaunch(saved.spec()) != nil {
+	if decodeCheckpoint(data, &saved) != nil || !launchRecordOwned(saved, requestID, execution, active) || validatePodLaunch(saved.spec()) != nil {
 		return record{}, true, invalid
 	}
 	if saved.Package != reference {

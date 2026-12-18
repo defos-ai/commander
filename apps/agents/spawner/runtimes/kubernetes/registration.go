@@ -59,12 +59,7 @@ func (m *Manager) readRegistration(subscription comms.Subscription, saved record
 		if err := delivery.Ack(m.ctx); err != nil {
 			return runtimes.Result{}, fmt.Errorf("acknowledge registration observation: %w", err)
 		}
-		if message.AgentID != saved.AgentID || (message.Type != messages.AgentStarted && message.Type != messages.AgentHeartbeat) {
-			continue
-		}
-		now := time.Now()
-		if message.Validate() != nil || !message.CreatedAt.After(now.Add(-agents.DefaultHeartbeatTimeout)) ||
-			message.CreatedAt.After(now.Add(5*time.Second)) {
+		if !currentRegistration(message, saved.AgentID) {
 			continue
 		}
 		var snapshot agents.AgentSnapshot
@@ -80,13 +75,8 @@ func (m *Manager) readRegistration(subscription comms.Subscription, saved record
 		if snapshot.Server.Validate() != nil {
 			return runtimes.Result{}, errors.New("spawned agent published invalid server metadata")
 		}
-		seen := make(map[string]bool, len(snapshot.Actions))
-		for _, definition := range snapshot.Actions {
-			if definition.Validate() != nil || seen[definition.Name] ||
-				(definition.Status != actions.Ready && definition.Status != actions.Unavailable && definition.Status != actions.Unknown) {
-				return runtimes.Result{}, errors.New("spawned agent published invalid action metadata")
-			}
-			seen[definition.Name] = true
+		if !validRegistrationActions(snapshot.Actions) {
+			return runtimes.Result{}, errors.New("spawned agent published invalid action metadata")
 		}
 		return cloneRegistrationResult(runtimes.Result{AgentID: saved.AgentID, AgentType: saved.AgentType,
 			Package: saved.Package, Runtime: runtimes.RuntimeKubernetes, Actions: snapshot.Actions}), nil
@@ -99,4 +89,26 @@ func cloneRegistrationResult(result runtimes.Result) runtimes.Result {
 		result.Actions[i] = result.Actions[i].Clone()
 	}
 	return result
+}
+
+// currentRegistration selects valid, recent lifecycle messages from agentID.
+func currentRegistration(message messages.Message, agentID string) bool {
+	if message.AgentID != agentID || (message.Type != messages.AgentStarted && message.Type != messages.AgentHeartbeat) {
+		return false
+	}
+	now := time.Now()
+	return message.Validate() == nil && message.CreatedAt.After(now.Add(-agents.DefaultHeartbeatTimeout)) &&
+		!message.CreatedAt.After(now.Add(5*time.Second))
+}
+
+func validRegistrationActions(definitions []actions.Action) bool {
+	seen := make(map[string]bool, len(definitions))
+	for _, definition := range definitions {
+		if definition.Validate() != nil || seen[definition.Name] ||
+			(definition.Status != actions.Ready && definition.Status != actions.Unavailable && definition.Status != actions.Unknown) {
+			return false
+		}
+		seen[definition.Name] = true
+	}
+	return true
 }

@@ -35,8 +35,7 @@ func ExtractSource(ctx context.Context, archive []byte, directory string, token 
 		return errors.New("cannot open publication directory")
 	}
 	defer root.Close()
-	var total int64
-	files := 0
+	extractor := &sourceExtractor{root: root, reader: reader, token: token}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -48,53 +47,85 @@ func ExtractSource(ctx context.Context, archive []byte, directory string, token 
 		if err != nil {
 			return errors.New("cannot read source archive")
 		}
-		name := header.Name
-		if !utf8.ValidString(name) || name == "." || path.Clean(name) != name || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\\\x00") || name == ".." || strings.HasPrefix(name, "../") {
-			return errors.New("source archive contains an unsafe path")
+		if err := extractor.extract(header); err != nil {
+			return err
 		}
-		for _, component := range strings.Split(name, "/") {
-			if build.ExcludedSource(component) {
-				return errors.New("source archive contains Git history, credentials or runtime files")
-			}
-		}
-		if bytes.Contains([]byte(name), token) {
-			return errors.New("source filename contains the GitHub token")
-		}
-		if header.Typeflag != tar.TypeReg || header.Size < 0 || header.Size > 16<<20-total || files >= 1000 {
-			return errors.New("source archive requires at most 1000 regular files and 16 MiB of source")
-		}
-		data, err := io.ReadAll(reader)
-		if err != nil || int64(len(data)) != header.Size {
-			return errors.New("cannot read source archive file")
-		}
-		if bytes.Contains(data, token) {
-			return errors.New("source contains the GitHub token")
-		}
-		if parent := path.Dir(name); parent != "." {
-			if err := root.MkdirAll(parent, 0700); err != nil {
-				return errors.New("cannot prepare source directory")
-			}
-		}
-		mode := os.FileMode(0600)
-		if header.Mode&0111 != 0 {
-			mode = 0700
-		}
-		file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-		if err != nil {
-			return errors.New("source archive contains duplicate or invalid files")
-		}
-		_, writeErr := file.Write(data)
-		closeErr := file.Close()
-		if writeErr != nil || closeErr != nil {
-			return errors.New("cannot write publication source")
-		}
-		total += header.Size
-		files++
 	}
-	if _, err := io.Copy(io.Discard, limited); err != nil || limited.N <= 0 || files == 0 {
+	if _, err := io.Copy(io.Discard, limited); err != nil || limited.N <= 0 || extractor.files == 0 {
 		return errors.New("source archive is empty, corrupt or exceeds its decompression limit")
 	}
 	return addAttribution(root)
+}
+
+// sourceExtractor carries one ExtractSource pass's running totals.
+type sourceExtractor struct {
+	root   *os.Root
+	reader *tar.Reader
+	token  []byte
+	total  int64
+	files  int
+}
+
+// extract validates and writes the current archive entry. Every name, type and
+// limit check precedes reading the entry or touching the snapshot.
+func (e *sourceExtractor) extract(header *tar.Header) error {
+	name := header.Name
+	if err := checkSourceName(name, e.token); err != nil {
+		return err
+	}
+	if header.Typeflag != tar.TypeReg || header.Size < 0 || header.Size > 16<<20-e.total || e.files >= 1000 {
+		return errors.New("source archive requires at most 1000 regular files and 16 MiB of source")
+	}
+	data, err := io.ReadAll(e.reader)
+	if err != nil || int64(len(data)) != header.Size {
+		return errors.New("cannot read source archive file")
+	}
+	if bytes.Contains(data, e.token) {
+		return errors.New("source contains the GitHub token")
+	}
+	if err := e.writeFile(name, header.Mode, data); err != nil {
+		return err
+	}
+	e.total += header.Size
+	e.files++
+	return nil
+}
+
+func checkSourceName(name string, token []byte) error {
+	if !utf8.ValidString(name) || name == "." || path.Clean(name) != name || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\\\x00") || name == ".." || strings.HasPrefix(name, "../") {
+		return errors.New("source archive contains an unsafe path")
+	}
+	for _, component := range strings.Split(name, "/") {
+		if build.ExcludedSource(component) {
+			return errors.New("source archive contains Git history, credentials or runtime files")
+		}
+	}
+	if bytes.Contains([]byte(name), token) {
+		return errors.New("source filename contains the GitHub token")
+	}
+	return nil
+}
+
+func (e *sourceExtractor) writeFile(name string, headerMode int64, data []byte) error {
+	if parent := path.Dir(name); parent != "." {
+		if err := e.root.MkdirAll(parent, 0700); err != nil {
+			return errors.New("cannot prepare source directory")
+		}
+	}
+	mode := os.FileMode(0600)
+	if headerMode&0111 != 0 {
+		mode = 0700
+	}
+	file, err := e.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return errors.New("source archive contains duplicate or invalid files")
+	}
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		return errors.New("cannot write publication source")
+	}
+	return nil
 }
 
 func addAttribution(root *os.Root) error {

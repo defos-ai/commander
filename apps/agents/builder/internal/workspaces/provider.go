@@ -128,16 +128,9 @@ func (p *Provider) Checkout(ctx context.Context, binding sessions.Binding, clone
 		}
 		return item.workspace, p.observation(item), nil
 	}
-	if err := os.MkdirAll(p.root, 0700); err != nil {
-		return Workspace{}, sessions.Session{}, errors.New("create builder workspace directory failed")
-	}
-	info, err := os.Lstat(p.root)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return Workspace{}, sessions.Session{}, errors.New("builder workspace directory is unavailable or unsafe")
-	}
-	directory, err := os.MkdirTemp(p.root, "checkout-")
+	directory, err := p.createCheckoutDirectory()
 	if err != nil {
-		return Workspace{}, sessions.Session{}, errors.New("create checkout workspace failed")
+		return Workspace{}, sessions.Session{}, err
 	}
 	retained := false
 	defer func() {
@@ -169,6 +162,22 @@ func (p *Provider) Checkout(ctx context.Context, binding sessions.Binding, clone
 	p.changed(item)
 	retained = true
 	return workspace, item.session.Clone(), nil
+}
+
+// createCheckoutDirectory creates a fresh checkout directory under a safe root.
+func (p *Provider) createCheckoutDirectory() (string, error) {
+	if err := os.MkdirAll(p.root, 0700); err != nil {
+		return "", errors.New("create builder workspace directory failed")
+	}
+	info, err := os.Lstat(p.root)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("builder workspace directory is unavailable or unsafe")
+	}
+	directory, err := os.MkdirTemp(p.root, "checkout-")
+	if err != nil {
+		return "", errors.New("create checkout workspace failed")
+	}
+	return directory, nil
 }
 
 func (p *Provider) Use(ctx context.Context, binding sessions.Binding) (context.Context, Workspace, func(), error) {

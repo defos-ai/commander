@@ -24,12 +24,7 @@ type PodState struct {
 // permits only known API defaults; new spec fields require explicit review.
 func InspectPod(expected, actual Pod) (PodState, error) {
 	invalid := errors.New("Kubernetes Pod identity or admitted configuration differs from launch intent")
-	if expected.APIVersion != "v1" || expected.Kind != "Pod" || actual.APIVersion != expected.APIVersion || actual.Kind != expected.Kind ||
-		actual.Metadata.Name != expected.Metadata.Name || actual.Metadata.Namespace != expected.Metadata.Namespace ||
-		actual.Metadata.UID == "" || actual.Metadata.ResourceVersion == "" ||
-		(expected.Metadata.UID != "" && expected.Metadata.UID != actual.Metadata.UID) ||
-		actual.Metadata.DeletionTimestamp != nil || len(actual.Metadata.OwnerReferences) != 0 || len(actual.Metadata.Finalizers) != 0 ||
-		!containsPodMetadata(expected.Metadata.Labels, actual.Metadata.Labels) || !containsPodMetadata(expected.Metadata.Annotations, actual.Metadata.Annotations) {
+	if !samePodIdentity(expected, actual) || !podMetadataUnmodified(expected, actual) {
 		return PodState{}, invalid
 	}
 	want, err := inspectObject(expected.Spec)
@@ -51,6 +46,19 @@ func InspectPod(expected, actual Pod) (PodState, error) {
 	return state, nil
 }
 
+func samePodIdentity(expected, actual Pod) bool {
+	return expected.APIVersion == "v1" && expected.Kind == "Pod" && actual.APIVersion == expected.APIVersion && actual.Kind == expected.Kind &&
+		actual.Metadata.Name == expected.Metadata.Name && actual.Metadata.Namespace == expected.Metadata.Namespace &&
+		actual.Metadata.UID != "" && actual.Metadata.ResourceVersion != "" &&
+		(expected.Metadata.UID == "" || expected.Metadata.UID == actual.Metadata.UID)
+}
+
+// podMetadataUnmodified rejects deletion, adoption, finalizers and missing launch metadata.
+func podMetadataUnmodified(expected, actual Pod) bool {
+	return actual.Metadata.DeletionTimestamp == nil && len(actual.Metadata.OwnerReferences) == 0 && len(actual.Metadata.Finalizers) == 0 &&
+		containsPodMetadata(expected.Metadata.Labels, actual.Metadata.Labels) && containsPodMetadata(expected.Metadata.Annotations, actual.Metadata.Annotations)
+}
+
 func containsPodMetadata(want, got map[string]string) bool {
 	for key, value := range want {
 		if actual, present := got[key]; !present || actual != value {
@@ -67,12 +75,8 @@ func inspectPodSpec(want, got map[string]any) (bool, error) {
 		return false, invalid
 	}
 	// Preserve this check before removing scheduling-only fields for comparison.
-	if node, present := got["nodeName"]; present {
-		name, ok := node.(string)
-		if !ok || (name != "" && (!validPodDNSName(name) || gated)) {
-			return false, invalid
-		}
-		delete(got, "nodeName")
+	if !inspectPodNodeName(got, gated) {
+		return false, invalid
 	}
 	delete(want, "schedulingGates")
 	delete(got, "schedulingGates")
@@ -88,28 +92,47 @@ func inspectPodSpec(want, got map[string]any) (bool, error) {
 	if !removePodDefault(got, "serviceAccount", want["serviceAccountName"]) || !inspectPodTolerations(got) {
 		return false, invalid
 	}
+	if !inspectPodContainer(want, got) || !reflect.DeepEqual(want, got) {
+		return false, invalid
+	}
+	return gated, nil
+}
+
+func inspectPodNodeName(spec map[string]any, gated bool) bool {
+	node, present := spec["nodeName"]
+	if !present {
+		return true
+	}
+	name, ok := node.(string)
+	if !ok || (name != "" && (!validPodDNSName(name) || gated)) {
+		return false
+	}
+	delete(spec, "nodeName")
+	return true
+}
+
+// inspectPodContainer removes known container defaults and canonicalizes
+// equivalent resource quantities in got, so the caller can compare whole specs.
+func inspectPodContainer(want, got map[string]any) bool {
 	wantContainers, wantOK := want["containers"].([]any)
 	gotContainers, gotOK := got["containers"].([]any)
 	if !wantOK || !gotOK || len(wantContainers) != 1 || len(gotContainers) != 1 {
-		return false, invalid
+		return false
 	}
 	wantContainer, wantOK := wantContainers[0].(map[string]any)
 	gotContainer, gotOK := gotContainers[0].(map[string]any)
 	if !wantOK || !gotOK {
-		return false, invalid
+		return false
 	}
 	for key, value := range map[string]any{
 		"terminationMessagePath": "/dev/termination-log", "terminationMessagePolicy": "File",
 		"stdin": false, "stdinOnce": false, "tty": false,
 	} {
 		if !removePodDefault(gotContainer, key, value) {
-			return false, invalid
+			return false
 		}
 	}
-	if !inspectPodResources(wantContainer["resources"], gotContainer["resources"]) || !reflect.DeepEqual(want, got) {
-		return false, invalid
-	}
-	return gated, nil
+	return inspectPodResources(wantContainer["resources"], gotContainer["resources"])
 }
 
 func removePodDefault(object map[string]any, key string, value any) bool {
@@ -248,13 +271,8 @@ func inspectPodStatus(raw json.RawMessage, gated bool) (PodState, error) {
 		return PodState{}, invalid
 	}
 	state := PodState{Gated: gated, Phase: status["phase"].(string)}
-	for _, key := range []string{"initContainerStatuses", "ephemeralContainerStatuses"} {
-		if value, present := status[key]; present {
-			entries, ok := value.([]any)
-			if !ok || len(entries) != 0 {
-				return PodState{}, invalid
-			}
-		}
+	if !podAuxiliaryStatusesEmpty(status) {
+		return PodState{}, invalid
 	}
 	value, present := status["containerStatuses"]
 	if !present {
@@ -263,50 +281,86 @@ func inspectPodStatus(raw json.RawMessage, gated bool) (PodState, error) {
 		}
 		return state, nil
 	}
-	entries, ok := value.([]any)
-	if !ok || len(entries) != 1 {
-		return PodState{}, invalid
-	}
-	container, ok := entries[0].(map[string]any)
-	if !ok || container["name"] != "agent" || container["restartCount"] != json.Number("0") {
-		return PodState{}, invalid
-	}
-	if previous, present := container["lastState"]; present {
-		prior, ok := previous.(map[string]any)
-		if !ok || len(prior) != 0 {
-			return PodState{}, invalid
-		}
-	}
-	current, ok := container["state"].(map[string]any)
-	if !ok || len(current) > 1 {
-		return PodState{}, invalid
-	}
-	if _, terminated := current["terminated"]; terminated {
+	container, current, ok := inspectAgentContainerStatus(value)
+	if !ok {
 		return PodState{}, invalid
 	}
 	if running, present := current["running"]; present {
-		value, ok := running.(map[string]any)
-		state.ContainerID, _ = container["containerID"].(string)
-		state.StartedAt, _ = value["startedAt"].(string)
-		if !ok || gated || state.Phase != "Running" || state.ContainerID == "" || state.StartedAt == "" {
-			return PodState{}, invalid
-		}
-		if _, err := time.Parse(time.RFC3339Nano, state.StartedAt); err != nil {
+		if !inspectRunningAgent(&state, container, running) {
 			return PodState{}, invalid
 		}
 		return state, nil
 	}
-	if value, present := current["waiting"]; present {
-		if _, ok := value.(map[string]any); !ok {
-			return PodState{}, invalid
-		}
-	} else if len(current) != 0 {
-		return PodState{}, invalid
-	}
-	if state.Phase != "Pending" || (gated && (container["containerID"] != nil && container["containerID"] != "" || container["started"] == true || container["ready"] == true)) {
+	if !inspectPendingAgent(state, container, current) {
 		return PodState{}, invalid
 	}
 	return state, nil
+}
+
+func podAuxiliaryStatusesEmpty(status map[string]any) bool {
+	for _, key := range []string{"initContainerStatuses", "ephemeralContainerStatuses"} {
+		if value, present := status[key]; present {
+			entries, ok := value.([]any)
+			if !ok || len(entries) != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// inspectAgentContainerStatus accepts exactly one never-restarted, non-terminated
+// agent container and returns it with its current state object.
+func inspectAgentContainerStatus(value any) (map[string]any, map[string]any, bool) {
+	entries, ok := value.([]any)
+	if !ok || len(entries) != 1 {
+		return nil, nil, false
+	}
+	container, ok := entries[0].(map[string]any)
+	if !ok || container["name"] != "agent" || container["restartCount"] != json.Number("0") {
+		return nil, nil, false
+	}
+	if previous, present := container["lastState"]; present {
+		prior, ok := previous.(map[string]any)
+		if !ok || len(prior) != 0 {
+			return nil, nil, false
+		}
+	}
+	current, ok := container["state"].(map[string]any)
+	if !ok || len(current) > 1 {
+		return nil, nil, false
+	}
+	if _, terminated := current["terminated"]; terminated {
+		return nil, nil, false
+	}
+	return container, current, true
+}
+
+// inspectRunningAgent records the running instance identity in state; callers
+// discard state when it returns false.
+func inspectRunningAgent(state *PodState, container map[string]any, running any) bool {
+	value, ok := running.(map[string]any)
+	state.ContainerID, _ = container["containerID"].(string)
+	state.StartedAt, _ = value["startedAt"].(string)
+	if !ok || state.Gated || state.Phase != "Running" || state.ContainerID == "" || state.StartedAt == "" {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, state.StartedAt)
+	return err == nil
+}
+
+func inspectPendingAgent(state PodState, container, current map[string]any) bool {
+	if value, present := current["waiting"]; present {
+		if _, ok := value.(map[string]any); !ok {
+			return false
+		}
+	} else if len(current) != 0 {
+		return false
+	}
+	if state.Phase != "Pending" || (state.Gated && (container["containerID"] != nil && container["containerID"] != "" || container["started"] == true || container["ready"] == true)) {
+		return false
+	}
+	return true
 }
 
 // Reject duplicate keys and excessive nesting before projecting security fields.

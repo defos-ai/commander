@@ -185,30 +185,50 @@ func (c Client) FindReleaseRun(ctx context.Context, repository, commit, version,
 		return 0, errors.New("release reconciliation requires the saved commit, stable version and request ID")
 	}
 	var matched int64
+	var runs []WorkflowRun
 	for page := 1; page <= 10; page++ {
-		query := url.Values{"event": {"workflow_dispatch"}, "per_page": {"100"}, "page": {strconv.Itoa(page)}}
-		var result struct {
-			TotalCount int           `json:"total_count"`
-			Runs       []WorkflowRun `json:"workflow_runs"`
-		}
-		if err := c.request(ctx, http.MethodGet, path+"/actions/workflows/make-release.yml/runs?"+query.Encode(), nil, &result); err != nil {
+		runs, err = c.listReleaseRuns(ctx, path, page)
+		if err != nil {
 			return 0, err
 		}
-		if result.TotalCount < 0 || result.TotalCount > 1000 || len(result.Runs) > 100 {
-			return 0, errors.New("release reconciliation exceeds the bounded workflow history; inspect GitHub before retrying")
+		matched, err = matchReleaseRuns(runs, matched, commit, "Release agent "+version+" "+requestID)
+		if err != nil {
+			return 0, err
 		}
-		for _, run := range result.Runs {
-			if run.Event != "workflow_dispatch" || run.DisplayTitle != "Release agent "+version+" "+requestID {
-				continue
-			}
-			if run.HeadSHA != commit || run.ID <= 0 || run.Path != releaseWorkflow || matched != 0 && matched != run.ID {
-				return 0, errors.New("release request matches invalid or multiple workflow runs; inspect GitHub before retrying")
-			}
-			matched = run.ID
-		}
-		if len(result.Runs) < 100 {
+		if len(runs) < 100 {
 			return matched, nil
 		}
+	}
+	return matched, nil
+}
+
+// listReleaseRuns reads one bounded page of workflow_dispatch release runs.
+func (c Client) listReleaseRuns(ctx context.Context, path string, page int) ([]WorkflowRun, error) {
+	query := url.Values{"event": {"workflow_dispatch"}, "per_page": {"100"}, "page": {strconv.Itoa(page)}}
+	var result struct {
+		TotalCount int           `json:"total_count"`
+		Runs       []WorkflowRun `json:"workflow_runs"`
+	}
+	if err := c.request(ctx, http.MethodGet, path+"/actions/workflows/make-release.yml/runs?"+query.Encode(), nil, &result); err != nil {
+		return nil, err
+	}
+	if result.TotalCount < 0 || result.TotalCount > 1000 || len(result.Runs) > 100 {
+		return nil, errors.New("release reconciliation exceeds the bounded workflow history; inspect GitHub before retrying")
+	}
+	return result.Runs, nil
+}
+
+// matchReleaseRuns returns the single run ID carrying title across all pages
+// seen so far; any invalid or second distinct match fails.
+func matchReleaseRuns(runs []WorkflowRun, matched int64, commit, title string) (int64, error) {
+	for _, run := range runs {
+		if run.Event != "workflow_dispatch" || run.DisplayTitle != title {
+			continue
+		}
+		if run.HeadSHA != commit || run.ID <= 0 || run.Path != releaseWorkflow || matched != 0 && matched != run.ID {
+			return 0, errors.New("release request matches invalid or multiple workflow runs; inspect GitHub before retrying")
+		}
+		matched = run.ID
 	}
 	return matched, nil
 }
@@ -268,6 +288,15 @@ type releaseAsset struct {
 	Digest string `json:"digest"`
 }
 
+type publishedRelease struct {
+	ID          int64          `json:"id"`
+	TagName     string         `json:"tag_name"`
+	Draft       *bool          `json:"draft"`
+	Prerelease  *bool          `json:"prerelease"`
+	PublishedAt *time.Time     `json:"published_at"`
+	Assets      []releaseAsset `json:"assets"`
+}
+
 func (c Client) VerifyRelease(ctx context.Context, repository, version, commit, agentType string) error {
 	owner, _, err := parseRepository(repository)
 	if err != nil {
@@ -277,31 +306,16 @@ func (c Client) VerifyRelease(ctx context.Context, repository, version, commit, 
 		return errors.New("release verification requires a stable version, exact commit and valid agent type")
 	}
 	path, _ := repositoryPath(repository)
-	var release struct {
-		ID          int64          `json:"id"`
-		TagName     string         `json:"tag_name"`
-		Draft       *bool          `json:"draft"`
-		Prerelease  *bool          `json:"prerelease"`
-		PublishedAt *time.Time     `json:"published_at"`
-		Assets      []releaseAsset `json:"assets"`
-	}
-	if err := c.request(ctx, http.MethodGet, path+"/releases/tags/"+version, nil, &release); err != nil {
+	release, err := c.getPublishedRelease(ctx, path, version)
+	if err != nil {
 		return err
-	}
-	if release.ID <= 0 || release.TagName != version || release.Draft == nil || *release.Draft || release.Prerelease == nil || *release.Prerelease || release.PublishedAt == nil || release.PublishedAt.IsZero() || len(release.Assets) > 100 {
-		return errors.New("release must be the requested published non-prerelease version with bounded assets")
 	}
 	if err := c.verifyReleaseTag(ctx, path, version, commit); err != nil {
 		return err
 	}
-	assets := make(map[string]releaseAsset, len(release.Assets))
-	seenIDs := make(map[int64]bool, len(release.Assets))
-	for _, asset := range release.Assets {
-		if _, exists := assets[asset.Name]; exists || asset.ID <= 0 || seenIDs[asset.ID] || asset.Name == "" || asset.State != "uploaded" || asset.Size <= 0 {
-			return errors.New("GitHub release contains invalid or duplicate uploaded assets")
-		}
-		assets[asset.Name] = asset
-		seenIDs[asset.ID] = true
+	assets, err := indexReleaseAssets(release.Assets)
+	if err != nil {
+		return err
 	}
 	metadata, exists := assets["agent.yaml"]
 	if !exists || metadata.Size > manifest.MaxBytes {
@@ -315,9 +329,52 @@ func (c Client) VerifyRelease(ctx context.Context, repository, version, commit, 
 	if err != nil {
 		return errors.New("published agent.yaml is invalid for the requested release version")
 	}
+	if err := verifyManifestIdentity(parsed, owner, agentType); err != nil {
+		return err
+	}
+	return verifyNativeAssets(parsed, assets, agentType)
+}
+
+// verifyManifestIdentity requires the agent type, six native platforms and a
+// digest-pinned image under the repository owner's GHCR namespace.
+func verifyManifestIdentity(parsed manifest.Manifest, owner, agentType string) error {
 	if parsed.Type != agentType || len(parsed.Native) != 6 || parsed.Docker == nil || !strings.HasPrefix(parsed.Docker.Image, "ghcr.io/"+strings.ToLower(owner)+"/commander-"+agentType+"@sha256:") {
 		return errors.New("published manifest must match the agent identity, six native platforms and repository owner's Docker image")
 	}
+	return nil
+}
+
+// getPublishedRelease reads the release for version and requires a published,
+// stable release with bounded assets; missing flags fail closed.
+func (c Client) getPublishedRelease(ctx context.Context, path, version string) (publishedRelease, error) {
+	var release publishedRelease
+	if err := c.request(ctx, http.MethodGet, path+"/releases/tags/"+version, nil, &release); err != nil {
+		return publishedRelease{}, err
+	}
+	if release.ID <= 0 || release.TagName != version || release.Draft == nil || *release.Draft || release.Prerelease == nil || *release.Prerelease || release.PublishedAt == nil || release.PublishedAt.IsZero() || len(release.Assets) > 100 {
+		return publishedRelease{}, errors.New("release must be the requested published non-prerelease version with bounded assets")
+	}
+	return release, nil
+}
+
+// indexReleaseAssets maps uploaded assets by name, rejecting duplicate names or
+// IDs and incomplete uploads.
+func indexReleaseAssets(list []releaseAsset) (map[string]releaseAsset, error) {
+	assets := make(map[string]releaseAsset, len(list))
+	seenIDs := make(map[int64]bool, len(list))
+	for _, asset := range list {
+		if _, exists := assets[asset.Name]; exists || asset.ID <= 0 || seenIDs[asset.ID] || asset.Name == "" || asset.State != "uploaded" || asset.Size <= 0 {
+			return nil, errors.New("GitHub release contains invalid or duplicate uploaded assets")
+		}
+		assets[asset.Name] = asset
+		seenIDs[asset.ID] = true
+	}
+	return assets, nil
+}
+
+// verifyNativeAssets requires every native platform's manifest entry to name
+// its uploaded asset with a matching GitHub SHA-256 digest.
+func verifyNativeAssets(parsed manifest.Manifest, assets map[string]releaseAsset, agentType string) error {
 	for _, goos := range []string{"linux", "darwin", "windows"} {
 		for _, arch := range []string{"amd64", "arm64"} {
 			name := "commander-" + agentType + "_" + goos + "_" + arch
@@ -339,23 +396,7 @@ func (c Client) downloadManifest(ctx context.Context, path string, asset release
 	if err != nil {
 		return nil, err
 	}
-	client := http.Client{Timeout: 30 * time.Second, CheckRedirect: func(request *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("too many release asset redirects")
-		}
-		for _, name := range []string{"Authorization", "Proxy-Authorization", "Cookie", "Referer"} {
-			request.Header.Del(name)
-		}
-		if request.URL.Scheme != "https" || request.URL.User != nil || request.URL.Opaque != "" || request.URL.Fragment != "" || request.URL.Port() != "" && request.URL.Port() != "443" {
-			return errors.New("release asset redirects require HTTPS GitHub download hosts")
-		}
-		switch request.URL.Hostname() {
-		case "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
-			return nil
-		default:
-			return errors.New("release asset redirect must stay on GitHub download hosts")
-		}
-	}}
+	client := http.Client{Timeout: 30 * time.Second, CheckRedirect: checkReleaseAssetRedirect}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, requestError(ctx)
@@ -379,4 +420,24 @@ func (c Client) downloadManifest(ctx context.Context, path string, asset release
 		return nil, errors.New("published agent.yaml does not match its GitHub asset SHA-256 digest")
 	}
 	return data, nil
+}
+
+// checkReleaseAssetRedirect strips credentials from each redirected request and
+// limits redirects to HTTPS GitHub download hosts.
+func checkReleaseAssetRedirect(request *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("too many release asset redirects")
+	}
+	for _, name := range []string{"Authorization", "Proxy-Authorization", "Cookie", "Referer"} {
+		request.Header.Del(name)
+	}
+	if request.URL.Scheme != "https" || request.URL.User != nil || request.URL.Opaque != "" || request.URL.Fragment != "" || request.URL.Port() != "" && request.URL.Port() != "443" {
+		return errors.New("release asset redirects require HTTPS GitHub download hosts")
+	}
+	switch request.URL.Hostname() {
+	case "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
+		return nil
+	default:
+		return errors.New("release asset redirect must stay on GitHub download hosts")
+	}
 }
