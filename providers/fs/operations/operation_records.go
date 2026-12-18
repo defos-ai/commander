@@ -122,6 +122,15 @@ func readOperationMetadata(records operationReader, operationID string) (operati
 	if records.Len() != 1+len(metadata.TaskIDs)+len(metadata.QuestionIDs)+len(metadata.EventSequences) {
 		return operationMetadata{}, errors.New("operation records do not match their metadata indexes")
 	}
+	if err := checkIndexedRecords(records, metadata); err != nil {
+		return operationMetadata{}, err
+	}
+	return metadata, nil
+}
+
+// checkIndexedRecords requires every indexed task, question and event record to
+// be valid, present and listed once.
+func checkIndexedRecords(records operationReader, metadata operationMetadata) error {
 	seen := make(map[string]bool, records.Len())
 	for _, index := range []struct {
 		prefix string
@@ -130,7 +139,7 @@ func readOperationMetadata(records operationReader, operationID string) (operati
 		for _, recordID := range index.ids {
 			key := index.prefix + recordID
 			if !id.Valid(recordID) || seen[key] || !records.Has(key) {
-				return operationMetadata{}, fmt.Errorf("invalid, missing or duplicate operation record %q", key)
+				return fmt.Errorf("invalid, missing or duplicate operation record %q", key)
 			}
 			seen[key] = true
 		}
@@ -138,11 +147,11 @@ func readOperationMetadata(records operationReader, operationID string) (operati
 	for _, sequence := range metadata.EventSequences {
 		key := eventKey(sequence)
 		if sequence == 0 || seen[key] || !records.Has(key) {
-			return operationMetadata{}, fmt.Errorf("invalid, missing or duplicate event record %q", key)
+			return fmt.Errorf("invalid, missing or duplicate event record %q", key)
 		}
 		seen[key] = true
 	}
-	return metadata, nil
+	return nil
 }
 
 func decodeOperation(data map[string]json.RawMessage, operationID string) (operations.Operation, error) {

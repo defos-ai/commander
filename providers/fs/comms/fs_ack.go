@@ -57,17 +57,27 @@ func (d *fsDelivery) settle(ctx context.Context, outcome fsSettlement) error {
 		return err
 	}
 	if d.settlement != fsUnsettled {
-		if d.settlement != outcome {
-			return comms.ErrDeliverySettled
-		}
-		if d.durable {
-			return nil
-		}
-		// A failed directory sync does not undo publication. Retry only the
-		// durability check, even if the subscription has since closed.
-		return d.syncSettlement()
+		return d.confirmSettlement(outcome)
 	}
+	return d.settleStored(ctx, outcome)
+}
 
+// confirmSettlement answers a repeated settlement while holding the gate.
+func (d *fsDelivery) confirmSettlement(outcome fsSettlement) error {
+	if d.settlement != outcome {
+		return comms.ErrDeliverySettled
+	}
+	if d.durable {
+		return nil
+	}
+	// A failed directory sync does not undo publication. Retry only the
+	// durability check, even if the subscription has since closed.
+	return d.syncSettlement()
+}
+
+// settleStored records the first settlement in the message file. The caller
+// holds the gate.
+func (d *fsDelivery) settleStored(ctx context.Context, outcome fsSettlement) error {
 	s := d.subscription
 	operation, finish := fsOperationContext(ctx, s.ctx)
 	defer finish()
@@ -83,41 +93,12 @@ func (d *fsDelivery) settle(ctx context.Context, outcome fsSettlement) error {
 			return comms.ErrClosed
 		}
 		path := fsMessagePath(s.topic.directory, d.sequence)
-		data, err = jsonfile.Read(operation, path)
+		record, err := d.readPendingRecord(operation, path)
 		if err != nil {
 			return err
 		}
-		var records []fsMessage
-		if err := fsDecode(data, &records); err != nil {
+		if err := d.publishSettlement(operation, path, record, outcome); err != nil {
 			return err
-		}
-		if len(records) != 1 || records[0].Sequence != d.sequence || records[0].Topic != s.topic.name {
-			return errors.New("delivery does not match stored message")
-		}
-		record := records[0]
-		if !slices.Contains(record.Pending, s.id) {
-			return errors.New("delivery has no pending recipient")
-		}
-		record.Pending = slices.DeleteFunc(record.Pending, func(recipient string) bool { return recipient == s.id })
-		if outcome == fsRejected {
-			record.Rejected = append(record.Rejected, s.id)
-			slices.Sort(record.Rejected)
-		}
-		if len(record.Pending) == 0 && len(record.Rejected) == 0 {
-			if err := operation.Err(); err != nil {
-				return err
-			}
-			if err := os.Remove(path); err != nil {
-				return fmt.Errorf("remove acknowledged message: %w", err)
-			}
-		} else {
-			data, err := json.Marshal([]fsMessage{record})
-			if err != nil {
-				return err
-			}
-			if err := fsReplaceMessage(operation, s.topic.directory, d.sequence, data); err != nil {
-				return err
-			}
 		}
 		// Remember the outcome immediately after rename/removal. A cancellation
 		// or sync failure must never allow an opposite settlement afterward.
@@ -130,6 +111,53 @@ func (d *fsDelivery) settle(ctx context.Context, outcome fsSettlement) error {
 		return nil
 	}
 	return fsOperationError(ctx, s.ctx, err)
+}
+
+// readPendingRecord reads the stored message and checks that this delivery's
+// recipient is still pending.
+func (d *fsDelivery) readPendingRecord(ctx context.Context, path string) (fsMessage, error) {
+	s := d.subscription
+	data, err := jsonfile.Read(ctx, path)
+	if err != nil {
+		return fsMessage{}, err
+	}
+	var records []fsMessage
+	if err := fsDecode(data, &records); err != nil {
+		return fsMessage{}, err
+	}
+	if len(records) != 1 || records[0].Sequence != d.sequence || records[0].Topic != s.topic.name {
+		return fsMessage{}, errors.New("delivery does not match stored message")
+	}
+	record := records[0]
+	if !slices.Contains(record.Pending, s.id) {
+		return fsMessage{}, errors.New("delivery has no pending recipient")
+	}
+	return record, nil
+}
+
+// publishSettlement removes this recipient from record, then removes the
+// message file after its last acknowledgement or replaces it otherwise.
+func (d *fsDelivery) publishSettlement(ctx context.Context, path string, record fsMessage, outcome fsSettlement) error {
+	s := d.subscription
+	record.Pending = slices.DeleteFunc(record.Pending, func(recipient string) bool { return recipient == s.id })
+	if outcome == fsRejected {
+		record.Rejected = append(record.Rejected, s.id)
+		slices.Sort(record.Rejected)
+	}
+	if len(record.Pending) == 0 && len(record.Rejected) == 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil {
+			return fmt.Errorf("remove acknowledged message: %w", err)
+		}
+		return nil
+	}
+	data, err := json.Marshal([]fsMessage{record})
+	if err != nil {
+		return err
+	}
+	return fsReplaceMessage(ctx, s.topic.directory, d.sequence, data)
 }
 
 func (d *fsDelivery) syncSettlement() error {

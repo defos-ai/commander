@@ -95,77 +95,7 @@ func addOperationTools(server *mcp.Server, config Config) {
 	execution := config.Operations
 	query := queries.Operations{Store: config.OperationStore, Agents: config.AgentStore, Reports: config.ReportStore, Executions: config.ExecutionStore}
 	addLogTools(server, query)
-	addTool(server, "list_missions", "List mission names and objectives. Use describe_mission for the selected mission's actions, policies and schemas before starting it.", emptySchema,
-		func(ctx context.Context, _ struct{}) (struct {
-			Missions []missionListItem `json:"missions"`
-		}, error) {
-			items, err := config.MissionStore.List(ctx)
-			summaries := make([]missionListItem, 0, len(items))
-			for _, item := range items {
-				summaries = append(summaries, missionListItem{Name: item.Name, Objectives: item.Objectives})
-			}
-			return struct {
-				Missions []missionListItem `json:"missions"`
-			}{summaries}, err
-		})
-	addTool(server, "describe_mission", "Read one mission's required and optional actions, desired action_definitions, policies and input/output schemas. Definitions are contracts, not installed capabilities or readiness evidence. Unscheduled optional actions do not block mission preflight; queued optional actions participate in readiness checks. Valid proposals run automatically; policies.continuation.aggregate_results groups direct child results; policies.continuation.model_review requests model review. Does not execute work. "+sessionGuidance, objectSchema(map[string]any{"mission_name": stringProperty}, "mission_name"),
-		func(ctx context.Context, request MissionRequest) (missions.Mission, error) {
-			return config.MissionStore.Get(ctx, request.MissionName)
-		})
-	addTool(server, "create_mission", "Create a reusable mission from its full definition: name, objectives, input_schema, output_schema and optional action lists, action_definitions, policies. Objectives are an ordered, nonempty array of nonblank strings. Desired action definitions are metadata, not installed capabilities or readiness evidence. Uses shared mission validation; actions need not be installed. Returns the created definition. Existing names, including identical definitions, return a tool error and are never replaced. Requires no running controller and does not start work or install agents. Creation has a 10-second deadline and is not retried; after an uncertain failure, read describe_mission by name before retrying. Never include secret values in the definition.", missionDefinitionSchema(),
-		func(ctx context.Context, request missions.Mission) (missions.Mission, error) {
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			err := config.MissionStore.Create(ctx, request)
-			switch {
-			case err == nil:
-				return request.Clone(), nil
-			case errors.Is(err, missions.ErrMissionExists):
-				return missions.Mission{}, missions.ErrMissionExists
-			case errors.Is(err, context.DeadlineExceeded):
-				return missions.Mission{}, errors.New("mission creation timed out; read describe_mission before retrying")
-			case errors.Is(err, context.Canceled):
-				return missions.Mission{}, errors.New("mission creation canceled; read describe_mission before retrying")
-			default:
-				return missions.Mission{}, errors.New("mission creation failed; read describe_mission before retrying")
-			}
-		})
-	addTool(server, "update_mission", "Update an existing reusable mission using its complete definition. First read describe_mission; preserve its exact name and all fields that should remain. The name identifies the existing mission and cannot be renamed; unknown or concurrently deleted names return a tool error without creating anything. Objectives, required/optional/starting actions, action_definitions, policies and schemas can change. Uses the same shared validation as creation. Returns the updated definition. Existing operations retain their original mission snapshot; future operations use the update. Concurrent edits are last-write-wins. Requires no running controller, does not start work or install agents, has a 10-second deadline and is never retried automatically. After an uncertain failure, read describe_mission before retrying. Never include secret values in the definition.", missionDefinitionSchema(),
-		func(ctx context.Context, request missions.Mission) (missions.Mission, error) {
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			err := config.MissionStore.Update(ctx, request)
-			switch {
-			case err == nil:
-				return request.Clone(), nil
-			case errors.Is(err, missions.ErrUnknownMission):
-				return missions.Mission{}, missions.ErrUnknownMission
-			case errors.Is(err, context.DeadlineExceeded):
-				return missions.Mission{}, errors.New("mission update timed out; read describe_mission before retrying")
-			case errors.Is(err, context.Canceled):
-				return missions.Mission{}, errors.New("mission update canceled; read describe_mission before retrying")
-			default:
-				return missions.Mission{}, errors.New("mission update failed; read describe_mission before retrying")
-			}
-		})
-	addTool(server, "delete_mission", "Delete a reusable mission by its exact mission_name. Existing operations keep their saved mission definitions, work, reports and artifacts; deletion does not cancel them. Future operations cannot use the deleted definition. Requires no running controller. Unknown names return a tool error. Deletion has a 10-second deadline and is never retried automatically; after an uncertain failure, read describe_mission before retrying. A missing mission on readback means the definition is absent.", objectSchema(map[string]any{"mission_name": stringProperty}, "mission_name"),
-		func(ctx context.Context, request MissionRequest) (missionDeletionResult, error) {
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			err := config.MissionStore.Delete(ctx, request.MissionName)
-			switch {
-			case err == nil:
-				return missionDeletionResult{Name: request.MissionName, Deleted: true}, nil
-			case errors.Is(err, missions.ErrUnknownMission):
-				return missionDeletionResult{}, missions.ErrUnknownMission
-			case errors.Is(err, context.DeadlineExceeded):
-				return missionDeletionResult{}, errors.New("mission deletion timed out; read describe_mission before retrying")
-			case errors.Is(err, context.Canceled):
-				return missionDeletionResult{}, errors.New("mission deletion canceled; read describe_mission before retrying")
-			default:
-				return missionDeletionResult{}, errors.New("mission deletion failed; read describe_mission before retrying")
-			}
-		})
+	addMissionTools(server, config)
 	addTool(server, "start_operation", "Start a tracked operation from a registered mission when the user asks to run it and the scope and required input are clear. Do not ask for redundant confirmation; operator completion policy does not require approval to start. Honor explicit approval requirements for the requested work. Optionally supply operation_id as a canonical lowercase UUID to track it before the response arrives; otherwise one is generated. Existing IDs return a conflict; use get_operation to inspect them. Returns a compact confirmation with id, status, progress and preflight coverage: planning when ready, waiting when requirements are missing. Read get_operation for the full saved operation. Missing capabilities or readiness do not prevent creating a waiting operation. Preflight blocks every queued task until the mission's required_actions and queued optional actions are ready. If a required capability is not installed, use a separate installation operation following the registered mission and installer guidance; queuing installer actions here cannot unblock it. Keep this operation open and resume its existing ID after registration and a ready preflight. Queued work resumes automatically; inspect saved tasks before assigning more. Unscheduled optional actions do not block mission preflight.", objectSchema(map[string]any{"operation_id": map[string]any{"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}, "mission_name": stringProperty, "input": map[string]any{}}, "mission_name", "input"),
 		func(ctx context.Context, request StartOperationRequest) (operationResult, error) {
 			return commandOperation(execution.Start(ctx, commands.StartOperationCommand(request)))
@@ -232,32 +162,7 @@ func addOperationTools(server *mcp.Server, config Config) {
 	})
 	addTool(server, "operation_events", "Read events in sequence order, up to limit (default 100, max 1000). Pass next_cursor as cursor for the next page; an empty page keeps the cursor unchanged. Optionally wait up to 30 seconds. Inspect tasks with get_task and questions with get_operation.", operationPageSchema(true),
 		func(ctx context.Context, request OperationEventsRequest) (OperationEventsResult, error) {
-			var after uint64
-			if request.Cursor != "" {
-				var err error
-				after, err = strconv.ParseUint(request.Cursor, 10, 64)
-				if err != nil {
-					return OperationEventsResult{}, errors.New("invalid event cursor")
-				}
-			}
-			waitCtx := ctx
-			if request.WaitSeconds > 0 {
-				var cancel context.CancelFunc
-				waitCtx, cancel = context.WithTimeout(ctx, time.Duration(request.WaitSeconds)*time.Second)
-				defer cancel()
-			}
-			events, err := query.ListEvents(waitCtx, request.OperationID, after, request.pageLimit(), request.WaitSeconds > 0)
-			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				err = nil
-			}
-			if events == nil {
-				events = []operations.Event{}
-			}
-			nextCursor := request.Cursor
-			if len(events) > 0 {
-				nextCursor = strconv.FormatUint(events[len(events)-1].Sequence, 10)
-			}
-			return OperationEventsResult{Events: events, NextCursor: nextCursor}, err
+			return listOperationEvents(ctx, query, request)
 		})
 	addTool(server, "ask_question", "Ask an operator decision for an active operation (up to 4 options or free text). General clarifications belong in chat. If a running action already asked a question, answer that saved question instead of asking another. After asking, direct the operator to the operation's Questions section in Admin UI or Playground's Operator input panel; never invent an Admin URL. Supply task_id/version to pause a continuation; otherwise it blocks new assignments. timeout_seconds defaults to a 120-second operator waiting window. Operators can answer immediately; model answers are allowed at or after fallback_at. The question stays pending until answered. The MCP client must schedule a fresh get_operation at or after fallback_at, then answer only if still pending; no deadline event or automatic model invocation is sent. Time passing alone never grants approval.", objectSchema(map[string]any{"task_id": stringProperty, "version": map[string]any{"type": "integer", "minimum": 1}, "operation_id": stringProperty, "text": stringProperty, "options": map[string]any{"type": "array", "maxItems": 4, "items": stringProperty}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 86400}}, "operation_id", "text"),
 		func(ctx context.Context, request AskQuestionRequest) (operations.Question, error) {
@@ -277,14 +182,7 @@ func addOperationTools(server *mcp.Server, config Config) {
 		})
 	addTool(server, "complete_operation", "Propose final output when the operation is ready to end, after active tasks and questions are resolved. Finishing a scan or another task does not require completion; continue requested work in the same operation. Output must match output_schema; describe remaining limitations and unknown outcomes. With omitted/model policies.completion, saves a final report and completes immediately, returning report_id for get_report. With policies.completion.decision_by=operator, saves completion_draft and returns awaiting operator approval without creating a report. Read get_operation for that draft. Direct the operator to review or edit it and choose Complete operation in Admin UI or use the authenticated HTTP API; never invent an Admin URL. MCP has model origin and cannot approve operator completion; question fallback never grants that approval. While awaiting review, the operation remains open for assign_task and resolve_continuation; read get_operation instead of repeatedly submitting the same output. After an uncertain response, inspect saved state before another mutation.", objectSchema(map[string]any{"operation_id": stringProperty, "output": map[string]any{}}, "operation_id", "output"),
 		func(ctx context.Context, request CompleteOperationRequest) (operationResult, error) {
-			operation, err := execution.Complete(ctx, commands.CompleteOperationCommand{
-				OperationID: request.OperationID, Output: request.Output, CompletedBy: operations.CompletionModel,
-			})
-			result, err := commandOperation(operation, err)
-			if err == nil && !operation.Status.Terminal() && len(operation.CompletionDraft) > 0 {
-				result.Message = "Awaiting operator approval of completion_draft. The operation remains open: continue requested work with assign_task or resolve_continuation. Read get_operation for current state. To finish, the operator reviews or edits the draft and chooses Complete operation in Admin UI or uses the authenticated HTTP API."
-			}
-			return result, err
+			return completeOperation(ctx, execution, request)
 		})
 	addTool(server, "fail_operation", "End unrecoverable work, retaining results and the reason. Consider recovery or an operator decision first.", objectSchema(map[string]any{"operation_id": stringProperty, "reason": stringProperty}, "operation_id", "reason"),
 		func(ctx context.Context, request FailOperationRequest) (operationResult, error) {
@@ -294,6 +192,132 @@ func addOperationTools(server *mcp.Server, config Config) {
 		func(ctx context.Context, request OperationRequest) (operationResult, error) {
 			return commandOperation(execution.Cancel(ctx, commands.CancelOperationCommand{OperationID: request.OperationID}))
 		})
+}
+
+func addMissionTools(server *mcp.Server, config Config) {
+	addTool(server, "list_missions", "List mission names and objectives. Use describe_mission for the selected mission's actions, policies and schemas before starting it.", emptySchema,
+		func(ctx context.Context, _ struct{}) (struct {
+			Missions []missionListItem `json:"missions"`
+		}, error) {
+			items, err := config.MissionStore.List(ctx)
+			summaries := make([]missionListItem, 0, len(items))
+			for _, item := range items {
+				summaries = append(summaries, missionListItem{Name: item.Name, Objectives: item.Objectives})
+			}
+			return struct {
+				Missions []missionListItem `json:"missions"`
+			}{summaries}, err
+		})
+	addTool(server, "describe_mission", "Read one mission's required and optional actions, desired action_definitions, policies and input/output schemas. Definitions are contracts, not installed capabilities or readiness evidence. Unscheduled optional actions do not block mission preflight; queued optional actions participate in readiness checks. Valid proposals run automatically; policies.continuation.aggregate_results groups direct child results; policies.continuation.model_review requests model review. Does not execute work. "+sessionGuidance, objectSchema(map[string]any{"mission_name": stringProperty}, "mission_name"),
+		func(ctx context.Context, request MissionRequest) (missions.Mission, error) {
+			return config.MissionStore.Get(ctx, request.MissionName)
+		})
+	addTool(server, "create_mission", "Create a reusable mission from its full definition: name, objectives, input_schema, output_schema and optional action lists, action_definitions, policies. Objectives are an ordered, nonempty array of nonblank strings. Desired action definitions are metadata, not installed capabilities or readiness evidence. Uses shared mission validation; actions need not be installed. Returns the created definition. Existing names, including identical definitions, return a tool error and are never replaced. Requires no running controller and does not start work or install agents. Creation has a 10-second deadline and is not retried; after an uncertain failure, read describe_mission by name before retrying. Never include secret values in the definition.", missionDefinitionSchema(),
+		func(ctx context.Context, request missions.Mission) (missions.Mission, error) {
+			return createMission(ctx, config.MissionStore, request)
+		})
+	addTool(server, "update_mission", "Update an existing reusable mission using its complete definition. First read describe_mission; preserve its exact name and all fields that should remain. The name identifies the existing mission and cannot be renamed; unknown or concurrently deleted names return a tool error without creating anything. Objectives, required/optional/starting actions, action_definitions, policies and schemas can change. Uses the same shared validation as creation. Returns the updated definition. Existing operations retain their original mission snapshot; future operations use the update. Concurrent edits are last-write-wins. Requires no running controller, does not start work or install agents, has a 10-second deadline and is never retried automatically. After an uncertain failure, read describe_mission before retrying. Never include secret values in the definition.", missionDefinitionSchema(),
+		func(ctx context.Context, request missions.Mission) (missions.Mission, error) {
+			return updateMission(ctx, config.MissionStore, request)
+		})
+	addTool(server, "delete_mission", "Delete a reusable mission by its exact mission_name. Existing operations keep their saved mission definitions, work, reports and artifacts; deletion does not cancel them. Future operations cannot use the deleted definition. Requires no running controller. Unknown names return a tool error. Deletion has a 10-second deadline and is never retried automatically; after an uncertain failure, read describe_mission before retrying. A missing mission on readback means the definition is absent.", objectSchema(map[string]any{"mission_name": stringProperty}, "mission_name"),
+		func(ctx context.Context, request MissionRequest) (missionDeletionResult, error) {
+			return deleteMission(ctx, config.MissionStore, request)
+		})
+}
+
+func createMission(ctx context.Context, store missions.MissionStore, request missions.Mission) (missions.Mission, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := store.Create(ctx, request)
+	switch {
+	case err == nil:
+		return request.Clone(), nil
+	case errors.Is(err, missions.ErrMissionExists):
+		return missions.Mission{}, missions.ErrMissionExists
+	case errors.Is(err, context.DeadlineExceeded):
+		return missions.Mission{}, errors.New("mission creation timed out; read describe_mission before retrying")
+	case errors.Is(err, context.Canceled):
+		return missions.Mission{}, errors.New("mission creation canceled; read describe_mission before retrying")
+	default:
+		return missions.Mission{}, errors.New("mission creation failed; read describe_mission before retrying")
+	}
+}
+
+func updateMission(ctx context.Context, store missions.MissionStore, request missions.Mission) (missions.Mission, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := store.Update(ctx, request)
+	switch {
+	case err == nil:
+		return request.Clone(), nil
+	case errors.Is(err, missions.ErrUnknownMission):
+		return missions.Mission{}, missions.ErrUnknownMission
+	case errors.Is(err, context.DeadlineExceeded):
+		return missions.Mission{}, errors.New("mission update timed out; read describe_mission before retrying")
+	case errors.Is(err, context.Canceled):
+		return missions.Mission{}, errors.New("mission update canceled; read describe_mission before retrying")
+	default:
+		return missions.Mission{}, errors.New("mission update failed; read describe_mission before retrying")
+	}
+}
+
+func deleteMission(ctx context.Context, store missions.MissionStore, request MissionRequest) (missionDeletionResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := store.Delete(ctx, request.MissionName)
+	switch {
+	case err == nil:
+		return missionDeletionResult{Name: request.MissionName, Deleted: true}, nil
+	case errors.Is(err, missions.ErrUnknownMission):
+		return missionDeletionResult{}, missions.ErrUnknownMission
+	case errors.Is(err, context.DeadlineExceeded):
+		return missionDeletionResult{}, errors.New("mission deletion timed out; read describe_mission before retrying")
+	case errors.Is(err, context.Canceled):
+		return missionDeletionResult{}, errors.New("mission deletion canceled; read describe_mission before retrying")
+	default:
+		return missionDeletionResult{}, errors.New("mission deletion failed; read describe_mission before retrying")
+	}
+}
+
+func listOperationEvents(ctx context.Context, query queries.Operations, request OperationEventsRequest) (OperationEventsResult, error) {
+	var after uint64
+	if request.Cursor != "" {
+		var err error
+		after, err = strconv.ParseUint(request.Cursor, 10, 64)
+		if err != nil {
+			return OperationEventsResult{}, errors.New("invalid event cursor")
+		}
+	}
+	waitCtx := ctx
+	if request.WaitSeconds > 0 {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, time.Duration(request.WaitSeconds)*time.Second)
+		defer cancel()
+	}
+	events, err := query.ListEvents(waitCtx, request.OperationID, after, request.pageLimit(), request.WaitSeconds > 0)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		err = nil
+	}
+	if events == nil {
+		events = []operations.Event{}
+	}
+	nextCursor := request.Cursor
+	if len(events) > 0 {
+		nextCursor = strconv.FormatUint(events[len(events)-1].Sequence, 10)
+	}
+	return OperationEventsResult{Events: events, NextCursor: nextCursor}, err
+}
+
+func completeOperation(ctx context.Context, execution commands.Operations, request CompleteOperationRequest) (operationResult, error) {
+	operation, err := execution.Complete(ctx, commands.CompleteOperationCommand{
+		OperationID: request.OperationID, Output: request.Output, CompletedBy: operations.CompletionModel,
+	})
+	result, err := commandOperation(operation, err)
+	if err == nil && !operation.Status.Terminal() && len(operation.CompletionDraft) > 0 {
+		result.Message = "Awaiting operator approval of completion_draft. The operation remains open: continue requested work with assign_task or resolve_continuation. Read get_operation for current state. To finish, the operator reviews or edits the draft and chooses Complete operation in Admin UI or uses the authenticated HTTP API."
+	}
+	return result, err
 }
 
 var stringProperty = map[string]any{"type": "string", "minLength": 1}

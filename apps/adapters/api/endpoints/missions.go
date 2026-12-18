@@ -15,7 +15,15 @@ import (
 )
 
 func RegisterMissions(mux *http.ServeMux, store missions.MissionStore) {
-	mux.HandleFunc("POST /api/v1/missions", RequestHandler(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/v1/missions", RequestHandler(createMission(store)))
+	mux.HandleFunc("GET /api/v1/missions", RequestHandler(listMissions(store)))
+	mux.HandleFunc("GET /api/v1/missions/{mission_name}", RequestHandler(getMission(store)))
+	mux.HandleFunc("PUT /api/v1/missions/{mission_name}", RequestHandler(updateMission(store)))
+	mux.HandleFunc("DELETE /api/v1/missions/{mission_name}", RequestHandler(deleteMission(store)))
+}
+
+func createMission(store missions.MissionStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			WriteError(w, http.StatusBadRequest, "invalid_request")
 			return
@@ -30,29 +38,42 @@ func RegisterMissions(mux *http.ServeMux, store missions.MissionStore) {
 			return
 		}
 		if err := store.Create(r.Context(), mission); err != nil {
-			switch {
-			case errors.Is(err, missions.ErrMissionExists):
-				WriteError(w, http.StatusConflict, "mission_exists")
-			case errors.Is(err, context.Canceled):
-				WriteError(w, http.StatusServiceUnavailable, "request_canceled")
-			default:
-				WriteQueryResult(w, nil, err)
-			}
+			writeCreateMissionError(w, err)
 			return
 		}
 		w.Header().Set("Location", "/api/v1/missions/"+url.PathEscape(mission.Name))
 		WriteJSON(w, http.StatusCreated, mappings.ToMissionResponse(mission))
-	}))
-	mux.HandleFunc("GET /api/v1/missions", RequestHandler(func(w http.ResponseWriter, r *http.Request) {
+	}
+}
+
+func writeCreateMissionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, missions.ErrMissionExists):
+		WriteError(w, http.StatusConflict, "mission_exists")
+	case errors.Is(err, context.Canceled):
+		WriteError(w, http.StatusServiceUnavailable, "request_canceled")
+	default:
+		WriteQueryResult(w, nil, err)
+	}
+}
+
+func listMissions(store missions.MissionStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		items, err := store.List(r.Context())
 		slices.SortFunc(items, func(a, b missions.Mission) int { return cmp.Compare(a.Name, b.Name) })
 		WriteQueryResult(w, ListResponse(mappings.ToMissionResponses(items)), err)
-	}))
-	mux.HandleFunc("GET /api/v1/missions/{mission_name}", RequestHandler(func(w http.ResponseWriter, r *http.Request) {
+	}
+}
+
+func getMission(store missions.MissionStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		item, err := store.Get(r.Context(), r.PathValue("mission_name"))
 		WriteQueryResult(w, mappings.ToMissionResponse(item), err)
-	}))
-	mux.HandleFunc("PUT /api/v1/missions/{mission_name}", RequestHandler(func(w http.ResponseWriter, r *http.Request) {
+	}
+}
+
+func updateMission(store missions.MissionStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			WriteError(w, http.StatusBadRequest, "invalid_request")
 			return
@@ -72,8 +93,11 @@ func RegisterMissions(mux *http.ServeMux, store missions.MissionStore) {
 			return
 		}
 		WriteQueryResult(w, mappings.ToMissionResponse(mission), err)
-	}))
-	mux.HandleFunc("DELETE /api/v1/missions/{mission_name}", RequestHandler(func(w http.ResponseWriter, r *http.Request) {
+	}
+}
+
+func deleteMission(store missions.MissionStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			WriteError(w, http.StatusBadRequest, "invalid_request")
 			return
@@ -92,5 +116,5 @@ func RegisterMissions(mux *http.ServeMux, store missions.MissionStore) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	}))
+	}
 }

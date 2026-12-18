@@ -117,40 +117,31 @@ func (r operationRecords) decode() (operations.Operation, error) {
 	if int64(len(r.tasks)) != r.metadata.TaskCount || int64(len(r.questions)) != r.metadata.QuestionCount || int64(len(r.events)) != r.metadata.EventCount {
 		return operations.Operation{}, errors.New("operation records do not match their metadata counts")
 	}
-	for i, doc := range r.tasks {
-		if err := doc.validatePosition(op.ID, int64(i+1)); err != nil {
-			return operations.Operation{}, err
-		}
-		task, err := doc.task()
-		if err != nil {
-			return operations.Operation{}, err
-		}
-		op.Tasks = append(op.Tasks, task)
+	if op.Tasks, err = appendRecords(op.Tasks, op.ID, r.tasks, recordDocument.task); err != nil {
+		return operations.Operation{}, err
 	}
-	for i, doc := range r.questions {
-		if err := doc.validatePosition(op.ID, int64(i+1)); err != nil {
-			return operations.Operation{}, err
-		}
-		var question operations.Question
-		if err := decodeRecord(doc.Data, &question); err != nil {
-			return operations.Operation{}, err
-		}
-		if !id.Valid(doc.Key) || question.ID != doc.Key {
-			return operations.Operation{}, errors.New("question identity does not match its record")
-		}
-		op.Questions = append(op.Questions, question)
+	if op.Questions, err = appendRecords(op.Questions, op.ID, r.questions, recordDocument.question); err != nil {
+		return operations.Operation{}, err
 	}
-	for i, doc := range r.events {
-		if err := doc.validatePosition(op.ID, int64(i+1)); err != nil {
-			return operations.Operation{}, err
-		}
-		event, err := doc.event()
-		if err != nil {
-			return operations.Operation{}, err
-		}
-		op.Events = append(op.Events, event)
+	if op.Events, err = appendRecords(op.Events, op.ID, r.events, recordDocument.event); err != nil {
+		return operations.Operation{}, err
 	}
 	return op.Clone(), nil
+}
+
+// appendRecords validates each record's position before decoding it, in order.
+func appendRecords[T any](records []T, operationID string, docs []recordDocument, decode func(recordDocument) (T, error)) ([]T, error) {
+	for i, doc := range docs {
+		if err := doc.validatePosition(operationID, int64(i+1)); err != nil {
+			return nil, err
+		}
+		record, err := decode(doc)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	return records, nil
 }
 
 func (d recordDocument) validatePosition(operationID string, position int64) error {
@@ -169,6 +160,17 @@ func (d recordDocument) task() (operations.Task, error) {
 		return operations.Task{}, errors.New("task identity does not match its record")
 	}
 	return task.Clone(), nil
+}
+
+func (d recordDocument) question() (operations.Question, error) {
+	var question operations.Question
+	if err := decodeRecord(d.Data, &question); err != nil {
+		return question, err
+	}
+	if !id.Valid(d.Key) || question.ID != d.Key {
+		return operations.Question{}, errors.New("question identity does not match its record")
+	}
+	return question, nil
 }
 
 func (d recordDocument) event() (operations.Event, error) {

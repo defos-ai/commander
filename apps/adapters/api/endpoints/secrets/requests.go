@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 	"unicode/utf8"
@@ -25,7 +26,13 @@ const secretRequestPath = secretRequestsPath + "/{request_id}"
 const secretRequestValuesPath = secretRequestPath + "/values"
 
 func RegisterRequests(mux *http.ServeMux, service *secretservice.Service, requests secretmodel.RequestStore, commands controllercommands.SecretRequests) {
-	mux.HandleFunc("GET "+secretRequestsPath, endpoints.RequestHandler(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+secretRequestsPath, endpoints.RequestHandler(listSecretRequestsHandler(service, requests)))
+	mux.HandleFunc("GET "+secretRequestPath, endpoints.RequestHandler(getSecretRequestHandler(service, requests)))
+	mux.HandleFunc("POST "+secretRequestValuesPath, endpoints.RequestHandler(provideSecretValueHandler(service, requests, commands)))
+}
+
+func listSecretRequestsHandler(service *secretservice.Service, requests secretmodel.RequestStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if service == nil || requests == nil {
 			endpoints.WriteError(w, http.StatusServiceUnavailable, "secrets_unavailable")
@@ -36,9 +43,7 @@ func RegisterRequests(mux *http.ServeMux, service *secretservice.Service, reques
 			return
 		}
 		kind := secretmodel.SecretType(query.Get("type"))
-		if (query.Has("type") && kind != secretmodel.SecretReusable && kind != secretmodel.SecretTransient) ||
-			(query.Has("agent_type") && !id.ValidType(query.Get("agent_type"))) ||
-			(query.Has("agent_id") && !id.ValidAgent(query.Get("agent_id"))) {
+		if invalidSecretRequestFilters(query, kind) {
 			endpoints.WriteError(w, http.StatusBadRequest, "invalid_request")
 			return
 		}
@@ -47,8 +52,17 @@ func RegisterRequests(mux *http.ServeMux, service *secretservice.Service, reques
 			return
 		}
 		endpoints.WriteJSON(w, http.StatusOK, endpoints.ListResponse(items))
-	}))
-	mux.HandleFunc("GET "+secretRequestPath, endpoints.RequestHandler(func(w http.ResponseWriter, r *http.Request) {
+	}
+}
+
+func invalidSecretRequestFilters(query url.Values, kind secretmodel.SecretType) bool {
+	return (query.Has("type") && kind != secretmodel.SecretReusable && kind != secretmodel.SecretTransient) ||
+		(query.Has("agent_type") && !id.ValidType(query.Get("agent_type"))) ||
+		(query.Has("agent_id") && !id.ValidAgent(query.Get("agent_id")))
+}
+
+func getSecretRequestHandler(service *secretservice.Service, requests secretmodel.RequestStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if service == nil || requests == nil {
 			endpoints.WriteError(w, http.StatusServiceUnavailable, "secrets_unavailable")
@@ -75,8 +89,11 @@ func RegisterRequests(mux *http.ServeMux, service *secretservice.Service, reques
 			return
 		}
 		endpoints.WriteJSON(w, http.StatusOK, response)
-	}))
-	mux.HandleFunc("POST "+secretRequestValuesPath, endpoints.RequestHandler(func(w http.ResponseWriter, r *http.Request) {
+	}
+}
+
+func provideSecretValueHandler(service *secretservice.Service, requests secretmodel.RequestStore, commands controllercommands.SecretRequests) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if service == nil || requests == nil || commands == nil {
 			endpoints.WriteError(w, http.StatusServiceUnavailable, "secrets_unavailable")
@@ -106,7 +123,7 @@ func RegisterRequests(mux *http.ServeMux, service *secretservice.Service, reques
 			return
 		}
 		endpoints.WriteJSON(w, http.StatusAccepted, models.SecretValueSubmissionResponse{Status: "awaiting_receipt"})
-	}))
+	}
 }
 
 func listSecretRequests(ctx context.Context, service *secretservice.Service, requests secretmodel.RequestStore, kind secretmodel.SecretType, agentType, agentID string, now time.Time) ([]models.SecretRequestResponse, error) {

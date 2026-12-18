@@ -234,18 +234,22 @@ func (s *ExecutionFsStore) checkUnindexedLogs(ctx context.Context) error {
 		return err
 	}
 	defer file.Close()
+	return rejectUnindexedEntries(ctx, file)
+}
+
+// rejectUnindexedEntries fails when the open log directory holds anything other
+// than index locks and index staging files.
+func rejectUnindexedEntries(ctx context.Context, directory *os.File) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		entries, err := file.ReadDir(8)
+		entries, err := directory.ReadDir(8)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
 		for _, entry := range entries {
-			name := entry.Name()
-			if name != "coordination.json.lock" && name != "index.json.lock" &&
-				!(strings.HasPrefix(name, ".index.json-") && strings.HasSuffix(name, ".tmp")) {
+			if !indexBookkeepingFile(entry.Name()) {
 				return errors.New("execution log records exist without a committed index")
 			}
 		}
@@ -253,4 +257,9 @@ func (s *ExecutionFsStore) checkUnindexedLogs(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+}
+
+func indexBookkeepingFile(name string) bool {
+	return name == "coordination.json.lock" || name == "index.json.lock" ||
+		strings.HasPrefix(name, ".index.json-") && strings.HasSuffix(name, ".tmp")
 }

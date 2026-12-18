@@ -102,32 +102,10 @@ func Save(ctx context.Context, api *client.Client, key secretmodel.Key, value st
 	if key.Validate() != nil {
 		return nil, errors.New("invalid secret name")
 	}
-	method, path := http.MethodPost, collectionPath
-	var body []byte
-	var err error
-	if expected == nil {
-		body, err = json.Marshal(struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
-		}{key.Name, value})
-	} else {
-		if !validMetadata(*expected, key) || expected.Version == ^uint64(0) {
-			return nil, errors.New("invalid saved secret metadata; load its current version")
-		}
-		method, path = http.MethodPut, secretPath(key)
-		// Rotation preserves future expiry. Replacing an expired value renews it
-		// without expiry, matching the existing terminal and browser forms.
-		var expiresAt *time.Time
-		if expected.ExpiresAt != nil && expected.ExpiresAt.After(time.Now()) {
-			expiresAt = expected.ExpiresAt
-		}
-		body, err = json.Marshal(struct {
-			ID        string     `json:"id"`
-			Version   uint64     `json:"version"`
-			Value     string     `json:"value"`
-			ExpiresAt *time.Time `json:"expires_at,omitempty"`
-		}{expected.ID, expected.Version, value, expiresAt})
+	if expected != nil && (!validMetadata(*expected, key) || expected.Version == ^uint64(0)) {
+		return nil, errors.New("invalid saved secret metadata; load its current version")
 	}
+	method, path, body, err := saveRequest(key, value, expected)
 	defer clear(body)
 	if err != nil || len(body) > maxRequestBytes {
 		return nil, errors.New("secret value is too large")
@@ -137,17 +115,43 @@ func Save(ctx context.Context, api *client.Client, key secretmodel.Key, value st
 		return nil, secretError(err, true)
 	}
 	defer clear(response.Data)
-	expectedStatus := http.StatusCreated
-	if expected != nil {
-		expectedStatus = http.StatusOK
-	}
 	metadata, err := readMetadata(response.Data, key)
-	if response.StatusCode != expectedStatus || err != nil ||
-		(expected == nil && metadata.Version != 1) ||
-		(expected != nil && (metadata.ID != expected.ID || metadata.Version != expected.Version+1)) {
+	if err != nil || !confirmedSave(response.StatusCode, metadata, expected) {
 		return nil, client.ErrWriteUncertain
 	}
 	return metadata, nil
+}
+
+// saveRequest creates a new secret when expected is nil and otherwise rotates
+// the validated expected version. The caller clears the returned body.
+func saveRequest(key secretmodel.Key, value string, expected *Metadata) (method, path string, body []byte, err error) {
+	if expected == nil {
+		body, err = json.Marshal(struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		}{key.Name, value})
+		return http.MethodPost, collectionPath, body, err
+	}
+	// Rotation preserves future expiry. Replacing an expired value renews it
+	// without expiry, matching the existing terminal and browser forms.
+	var expiresAt *time.Time
+	if expected.ExpiresAt != nil && expected.ExpiresAt.After(time.Now()) {
+		expiresAt = expected.ExpiresAt
+	}
+	body, err = json.Marshal(struct {
+		ID        string     `json:"id"`
+		Version   uint64     `json:"version"`
+		Value     string     `json:"value"`
+		ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	}{expected.ID, expected.Version, value, expiresAt})
+	return http.MethodPut, secretPath(key), body, err
+}
+
+func confirmedSave(status int, metadata *Metadata, expected *Metadata) bool {
+	if expected == nil {
+		return status == http.StatusCreated && metadata.Version == 1
+	}
+	return status == http.StatusOK && metadata.ID == expected.ID && metadata.Version == expected.Version+1
 }
 
 func Delete(ctx context.Context, api *client.Client, key secretmodel.Key, expected Metadata) error {
@@ -192,12 +196,18 @@ func secretError(err error, mutation bool) error {
 	if response.StatusCode == http.StatusConflict || mutation && response.StatusCode == http.StatusNotFound {
 		return ErrConflict
 	}
-	if mutation && response.StatusCode != http.StatusBadRequest && response.StatusCode != http.StatusForbidden &&
-		response.StatusCode != http.StatusRequestEntityTooLarge && response.StatusCode != http.StatusUnsupportedMediaType &&
-		(response.StatusCode < 300 || response.StatusCode >= 400) {
+	if mutation && mayHaveWritten(response.StatusCode) {
 		return errors.Join(client.ErrWriteUncertain, err)
 	}
 	return err
+}
+
+// mayHaveWritten excludes rejected requests and redirects, which cannot have
+// applied a write.
+func mayHaveWritten(status int) bool {
+	return status != http.StatusBadRequest && status != http.StatusForbidden &&
+		status != http.StatusRequestEntityTooLarge && status != http.StatusUnsupportedMediaType &&
+		(status < 300 || status >= 400)
 }
 
 func hasStatus(err error, status int, code string) bool {

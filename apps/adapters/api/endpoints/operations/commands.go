@@ -81,6 +81,35 @@ func registerCommands(mux *http.ServeMux, commands controllercommands.Operations
 	}))
 }
 
+// commandErrorResponses maps command errors to HTTP errors. Order matters:
+// the first matching entry wins.
+var commandErrorResponses = []struct {
+	target error
+	status int
+	code   string
+}{
+	{executions.ErrIndeterminate, http.StatusServiceUnavailable, "command_outcome_unknown"},
+	{operations.ErrWriteUncertain, http.StatusServiceUnavailable, "operation_write_uncertain"},
+	{context.DeadlineExceeded, http.StatusGatewayTimeout, "request_timeout"},
+	{context.Canceled, http.StatusServiceUnavailable, "request_canceled"},
+	{domain.ErrControllerClosed, http.StatusServiceUnavailable, "controller_unavailable"},
+	{operations.ErrClosed, http.StatusServiceUnavailable, "controller_unavailable"},
+	{comms.ErrClosed, http.StatusServiceUnavailable, "controller_unavailable"},
+	{operations.ErrOperationConflict, http.StatusConflict, "operation_conflict"},
+	{operations.ErrFinished, http.StatusConflict, "operation_finished"},
+	{operations.ErrCompletionOperatorRequired, http.StatusConflict, "completion_operator_required"},
+	{operations.ErrActiveTasks, http.StatusConflict, "operation_active_tasks"},
+	{operations.ErrUnresolvedWork, http.StatusConflict, "operation_unresolved_work"},
+	{operations.ErrQuestionPending, http.StatusConflict, "question_pending"},
+	{operations.ErrQuestionAnswered, http.StatusConflict, "question_answered"},
+	{operations.ErrQuestionOperatorWaiting, http.StatusConflict, "question_operator_waiting"},
+	{operations.ErrContinuationConflict, http.StatusConflict, "continuation_conflict"},
+	{operations.ErrTaskLimitExceeded, http.StatusConflict, "task_limit_exceeded"},
+	{operations.ErrUnknownQuestion, http.StatusNotFound, "question_not_found"},
+	{domain.ErrInvalidInput, http.StatusUnprocessableEntity, "invalid_input"},
+	{domain.ErrInvalidOutput, http.StatusUnprocessableEntity, "invalid_output"},
+}
+
 func writeCommandResult(w http.ResponseWriter, status int, location string, value any, err error) {
 	if err == nil {
 		if location != "" {
@@ -89,44 +118,11 @@ func writeCommandResult(w http.ResponseWriter, status int, location string, valu
 		endpoints.WriteJSON(w, status, value)
 		return
 	}
-	switch {
-	case errors.Is(err, executions.ErrIndeterminate):
-		endpoints.WriteError(w, http.StatusServiceUnavailable, "command_outcome_unknown")
-	case errors.Is(err, operations.ErrWriteUncertain):
-		endpoints.WriteError(w, http.StatusServiceUnavailable, "operation_write_uncertain")
-	case errors.Is(err, context.DeadlineExceeded):
-		endpoints.WriteError(w, http.StatusGatewayTimeout, "request_timeout")
-	case errors.Is(err, context.Canceled):
-		endpoints.WriteError(w, http.StatusServiceUnavailable, "request_canceled")
-	case errors.Is(err, domain.ErrControllerClosed), errors.Is(err, operations.ErrClosed), errors.Is(err, comms.ErrClosed):
-		endpoints.WriteError(w, http.StatusServiceUnavailable, "controller_unavailable")
-	case errors.Is(err, operations.ErrOperationConflict):
-		endpoints.WriteError(w, http.StatusConflict, "operation_conflict")
-	case errors.Is(err, operations.ErrFinished):
-		endpoints.WriteError(w, http.StatusConflict, "operation_finished")
-	case errors.Is(err, operations.ErrCompletionOperatorRequired):
-		endpoints.WriteError(w, http.StatusConflict, "completion_operator_required")
-	case errors.Is(err, operations.ErrActiveTasks):
-		endpoints.WriteError(w, http.StatusConflict, "operation_active_tasks")
-	case errors.Is(err, operations.ErrUnresolvedWork):
-		endpoints.WriteError(w, http.StatusConflict, "operation_unresolved_work")
-	case errors.Is(err, operations.ErrQuestionPending):
-		endpoints.WriteError(w, http.StatusConflict, "question_pending")
-	case errors.Is(err, operations.ErrQuestionAnswered):
-		endpoints.WriteError(w, http.StatusConflict, "question_answered")
-	case errors.Is(err, operations.ErrQuestionOperatorWaiting):
-		endpoints.WriteError(w, http.StatusConflict, "question_operator_waiting")
-	case errors.Is(err, operations.ErrContinuationConflict):
-		endpoints.WriteError(w, http.StatusConflict, "continuation_conflict")
-	case errors.Is(err, operations.ErrTaskLimitExceeded):
-		endpoints.WriteError(w, http.StatusConflict, "task_limit_exceeded")
-	case errors.Is(err, operations.ErrUnknownQuestion):
-		endpoints.WriteError(w, http.StatusNotFound, "question_not_found")
-	case errors.Is(err, domain.ErrInvalidInput):
-		endpoints.WriteError(w, http.StatusUnprocessableEntity, "invalid_input")
-	case errors.Is(err, domain.ErrInvalidOutput):
-		endpoints.WriteError(w, http.StatusUnprocessableEntity, "invalid_output")
-	default:
-		endpoints.WriteQueryResult(w, nil, err)
+	for _, response := range commandErrorResponses {
+		if errors.Is(err, response.target) {
+			endpoints.WriteError(w, response.status, response.code)
+			return
+		}
 	}
+	endpoints.WriteQueryResult(w, nil, err)
 }

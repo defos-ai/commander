@@ -15,16 +15,7 @@ import (
 )
 
 func openAPIDocument() ([]byte, error) {
-	components := map[string]any{
-		"Error": map[string]any{
-			"type": "object", "required": []string{"error"},
-			"properties": map[string]any{"error": map[string]any{"type": "string"}},
-		},
-		"Health": map[string]any{
-			"type": "object", "required": []string{"status"},
-			"properties": map[string]any{"status": map[string]any{"type": "string", "enum": []string{"ok", "unavailable"}}},
-		},
-	}
+	components := openAPIBaseComponents()
 	options := &jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
 		reflect.TypeFor[json.RawMessage](): {},
 	}}
@@ -57,98 +48,164 @@ func openAPIDocument() ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("describe API %s: %w", model.name, err)
 		}
-		for _, name := range []string{"input_schema", "output_schema"} {
-			if property := schema.Properties[name]; property != nil {
-				property.Type = "object"
-				property.Description = "JSON Schema for the accepted input or produced output. An empty object allows any JSON value."
-			}
-		}
-		if objectives := schema.Properties["objectives"]; objectives != nil {
-			objectives.Type, objectives.Types = "array", nil
-			objectives.MinItems = new(1)
-			objectives.Items.Pattern = `\S`
-			objectives.Description = "Ordered mission objectives. Include at least one nonblank objective."
-		}
-		for _, name := range []string{"continuation", "completion"} {
-			if property := schema.Properties[name]; property != nil {
-				property.Type, property.Types = "", []string{"object", "null"}
-			}
-		}
-		if sharing := schema.Properties["sharing"]; sharing != nil {
-			sharing.Type, sharing.Types = "", []string{"array", "null"}
-			sharing.Description = "Optional action-based sharing routes retained in each operation's mission snapshot. Omitted, null or empty sharing declares no routes. Source and recipient actions need not appear in required_actions or optional_actions; routes do not start tasks or change readiness. The controller forwards accepted results, artifact metadata and saved task-scoped answered questions to matching active actions in the same operation. Shared answers preserve their original scope and operator/model origin; operation-wide questions are excluded."
-		}
-		switch model.name {
-		case "About":
-			schema.Properties["runtime"].Enum = []any{"native", "docker", "docker-compose"}
-			schema.Properties["application"].Enum = []any{"commander-api", "commander"}
-			schema.Properties["instance_id"].Format = "uuid"
-			schema.Properties["instance_id"].Description = "Optional identity supplied by an embedded host for local instance discovery."
-		case "MissionSharingPolicy", "MissionSharingPolicyRequest":
-			schema.Required = []string{"from_actions", "to_actions", "include"}
-			schema.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
-			for _, name := range []string{"from_actions", "to_actions", "include"} {
-				property := schema.Properties[name]
-				property.Type, property.Types = "array", nil
-				property.MinItems = new(1)
-				property.UniqueItems = true
-				property.Items.Pattern = `^\S(?:[\s\S]*\S)?$`
-			}
-			schema.Properties["include"].Items.Enum = []any{"results", "artifacts", "decisions"}
-		case "MissionContinuationPolicy", "MissionContinuationPolicyRequest":
-			schema.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
-			for _, name := range []string{"aggregate_results", "model_review"} {
-				property := schema.Properties[name]
-				property.Type, property.Types = "", []string{"array", "null"}
-				property.UniqueItems = true
-				property.Items.Pattern = `^\S(?:[\s\S]*\S)?$`
-			}
-			schema.Properties["aggregate_results"].Description = "Action names whose direct child results are grouped for continuation. Omitted, null or empty disables this override."
-			schema.Properties["model_review"].Description = "Action names whose valid proposals require model review instead of automatic continuation. May overlap aggregate_results; omitted, null or empty disables this override. Failures and empty proposals still require review."
-		case "MissionPolicies", "MissionPoliciesRequest":
-			schema.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
-			schema.Description = "Optional continuation, completion and sharing policies retained in each operation. An empty object declares no policy overrides; completion defaults to model."
-		case "MissionCompletionPolicy", "MissionCompletionPolicyRequest":
-			schema.Description = "Optional mission-wide completion policy retained in each operation. Omitted or null defaults to model; a present object requires decision_by. Operator requires operator-origin completion with no timed model fallback."
-			schema.Required = []string{"decision_by"}
-			schema.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
-			schema.Properties["decision_by"].Enum = []any{"model", "operator"}
-			schema.Properties["decision_by"].Description = "Required completion decision maker. operator requires completion through an operator channel; model also permits model-origin completion. The controller uses the operation's retained mission policy."
-		case "Mission":
-			schema.Properties["action_definitions"].Description = "Desired action contracts referenced by this mission. Metadata only: defining an action does not register an executor or satisfy readiness."
-			schema.Properties["required_actions"].Description = "Actions included in mission preflight readiness checks."
-			schema.Properties["optional_actions"].Description = "Additional actions the mission may use. Unscheduled optional actions do not block mission preflight; queued optional actions participate in readiness checks. Names are unique and must not overlap required_actions."
-		case "ActionRequirement":
-			schema.Properties["kind"].Enum = []any{"executable", "configuration", "secret"}
-			schema.Properties["kind"].Description = "executable and configuration requirements need host setup. secret identifies an unavailable declared Commander-managed secret shared by name across agents."
-			schema.Properties["name"].Description = "Requirement identifier, never its value. Managed secret names match [A-Za-z0-9_][A-Za-z0-9_.-]{0,127}."
-			schema.Properties["sensitive"].Description = "Marks sensitive host configuration only; it does not identify a Commander-managed secret. Managed secrets use kind=secret without this flag."
-		case "Action":
-			schema.Properties["session_mode"].Enum = []any{"", "open", "use"}
-			schema.Properties["status"].Description = "Discovered readiness, normally unknown, ready or unavailable. Check the selected agent's action state before dispatch."
-		case "RuntimeSession":
-			schema.Properties["disposition"].Enum = []any{"reserved", "active", "closing", "released"}
-			schema.Properties["release_reason"].Enum = []any{"closed", "abandoned", "cancelled_before_effect"}
-			schema.Properties["owner_agent_id"].Description = "Exact process owner; empty while an undispatched creation is reserved."
-		case "ControlSessionRequest":
-			schema.Properties["method"].Enum = []any{"inspect", "verify", "close", "abandon"}
-			for _, field := range []string{"id", "scope_id", "request_id"} {
-				schema.Properties[field].Format = "uuid"
-			}
-		case "Controller":
-			schema.Properties["agent_selector"].Description = "Policy used to select an agent for each task."
-			schema.Properties["status"].Enum = []any{"starting", "ready", "degraded", "draining", "stopped", "unavailable"}
-			schema.Properties["status"].Description = "Observed controller state. A stale lease is reported as unavailable unless the controller has stopped."
-			schema.Properties["status_reason"].Description = "Reason for the observed state, when one is available."
-			schema.Properties["stale"].Description = "Whether a non-stopped controller's heartbeat lease has expired at query time."
-		case "Report":
-			schema.Properties["output"].Description = "Saved mission output; any JSON value, including null, arrays and scalars."
-		}
+		describeSharedProperties(schema)
+		describeResourceModel(schema, model.name)
 		constrainMissionRequestSchema(schema, model.name)
 		components[model.name] = schema
 		options.TypeSchemas[model.typeOf] = schema
 	}
-	paths := map[string]any{
+	paths := openAPIHealthPaths()
+	openAPICatalogPaths(paths)
+	openAPISessionPaths(paths)
+	openAPICreateMissionPath(paths)
+	openAPIUpdateMissionPath(paths)
+	openAPIDeleteMissionPath(paths)
+	openAPIReportPath(paths)
+	openAPIArtifactPaths(paths)
+	if err := registerEndpointOpenAPI(paths, components, options); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{
+		"openapi": "3.1.0",
+		"info": map[string]any{
+			"title": "Commander API", "version": "0.9.2",
+			"description": "Create, update or delete reusable missions, read Commander catalogs, saved operation state, reports and artifacts, manage encrypted secrets when enabled, or send operation commands to the controller over the bus. Health probes and deployment metadata are public; all resource requests require Basic authentication. Reads do not execute work or mutate saved records.",
+		},
+		"servers":  []any{map[string]any{"url": "/"}},
+		"security": []any{map[string]any{"basicAuth": []string{}}},
+		"paths":    paths,
+		"components": map[string]any{
+			"schemas": components,
+			"securitySchemes": map[string]any{"basicAuth": map[string]any{
+				"type": "http", "scheme": "basic", "description": "API_USERNAME and API_PASSWORD configured on the server. Use HTTPS outside localhost.",
+			}},
+		},
+	})
+}
+
+func openAPIBaseComponents() map[string]any {
+	return map[string]any{
+		"Error": map[string]any{
+			"type": "object", "required": []string{"error"},
+			"properties": map[string]any{"error": map[string]any{"type": "string"}},
+		},
+		"Health": map[string]any{
+			"type": "object", "required": []string{"status"},
+			"properties": map[string]any{"status": map[string]any{"type": "string", "enum": []string{"ok", "unavailable"}}},
+		},
+	}
+}
+
+// describeSharedProperties constrains properties that share a name across models.
+func describeSharedProperties(schema *jsonschema.Schema) {
+	for _, name := range []string{"input_schema", "output_schema"} {
+		if property := schema.Properties[name]; property != nil {
+			property.Type = "object"
+			property.Description = "JSON Schema for the accepted input or produced output. An empty object allows any JSON value."
+		}
+	}
+	if objectives := schema.Properties["objectives"]; objectives != nil {
+		objectives.Type, objectives.Types = "array", nil
+		objectives.MinItems = new(1)
+		objectives.Items.Pattern = `\S`
+		objectives.Description = "Ordered mission objectives. Include at least one nonblank objective."
+	}
+	for _, name := range []string{"continuation", "completion"} {
+		if property := schema.Properties[name]; property != nil {
+			property.Type, property.Types = "", []string{"object", "null"}
+		}
+	}
+	if sharing := schema.Properties["sharing"]; sharing != nil {
+		sharing.Type, sharing.Types = "", []string{"array", "null"}
+		sharing.Description = "Optional action-based sharing routes retained in each operation's mission snapshot. Omitted, null or empty sharing declares no routes. Source and recipient actions need not appear in required_actions or optional_actions; routes do not start tasks or change readiness. The controller forwards accepted results, artifact metadata and saved task-scoped answered questions to matching active actions in the same operation. Shared answers preserve their original scope and operator/model origin; operation-wide questions are excluded."
+	}
+}
+
+// describeResourceModel adds model-specific constraints and documentation that
+// reflection cannot derive.
+func describeResourceModel(schema *jsonschema.Schema, name string) {
+	switch name {
+	case "About":
+		schema.Properties["runtime"].Enum = []any{"native", "docker", "docker-compose"}
+		schema.Properties["application"].Enum = []any{"commander-api", "commander"}
+		schema.Properties["instance_id"].Format = "uuid"
+		schema.Properties["instance_id"].Description = "Optional identity supplied by an embedded host for local instance discovery."
+	case "MissionSharingPolicy", "MissionSharingPolicyRequest",
+		"MissionContinuationPolicy", "MissionContinuationPolicyRequest",
+		"MissionPolicies", "MissionPoliciesRequest",
+		"MissionCompletionPolicy", "MissionCompletionPolicyRequest":
+		describeMissionPolicyModel(schema, name)
+	case "Mission":
+		schema.Properties["action_definitions"].Description = "Desired action contracts referenced by this mission. Metadata only: defining an action does not register an executor or satisfy readiness."
+		schema.Properties["required_actions"].Description = "Actions included in mission preflight readiness checks."
+		schema.Properties["optional_actions"].Description = "Additional actions the mission may use. Unscheduled optional actions do not block mission preflight; queued optional actions participate in readiness checks. Names are unique and must not overlap required_actions."
+	case "ActionRequirement":
+		schema.Properties["kind"].Enum = []any{"executable", "configuration", "secret"}
+		schema.Properties["kind"].Description = "executable and configuration requirements need host setup. secret identifies an unavailable declared Commander-managed secret shared by name across agents."
+		schema.Properties["name"].Description = "Requirement identifier, never its value. Managed secret names match [A-Za-z0-9_][A-Za-z0-9_.-]{0,127}."
+		schema.Properties["sensitive"].Description = "Marks sensitive host configuration only; it does not identify a Commander-managed secret. Managed secrets use kind=secret without this flag."
+	case "Action":
+		schema.Properties["session_mode"].Enum = []any{"", "open", "use"}
+		schema.Properties["status"].Description = "Discovered readiness, normally unknown, ready or unavailable. Check the selected agent's action state before dispatch."
+	case "RuntimeSession":
+		schema.Properties["disposition"].Enum = []any{"reserved", "active", "closing", "released"}
+		schema.Properties["release_reason"].Enum = []any{"closed", "abandoned", "cancelled_before_effect"}
+		schema.Properties["owner_agent_id"].Description = "Exact process owner; empty while an undispatched creation is reserved."
+	case "ControlSessionRequest":
+		schema.Properties["method"].Enum = []any{"inspect", "verify", "close", "abandon"}
+		for _, field := range []string{"id", "scope_id", "request_id"} {
+			schema.Properties[field].Format = "uuid"
+		}
+	case "Controller":
+		schema.Properties["agent_selector"].Description = "Policy used to select an agent for each task."
+		schema.Properties["status"].Enum = []any{"starting", "ready", "degraded", "draining", "stopped", "unavailable"}
+		schema.Properties["status"].Description = "Observed controller state. A stale lease is reported as unavailable unless the controller has stopped."
+		schema.Properties["status_reason"].Description = "Reason for the observed state, when one is available."
+		schema.Properties["stale"].Description = "Whether a non-stopped controller's heartbeat lease has expired at query time."
+	case "Report":
+		schema.Properties["output"].Description = "Saved mission output; any JSON value, including null, arrays and scalars."
+	}
+}
+
+// describeMissionPolicyModel constrains mission policy schemas, which are shared
+// by mission responses and requests.
+func describeMissionPolicyModel(schema *jsonschema.Schema, name string) {
+	switch name {
+	case "MissionSharingPolicy", "MissionSharingPolicyRequest":
+		schema.Required = []string{"from_actions", "to_actions", "include"}
+		schema.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
+		for _, field := range []string{"from_actions", "to_actions", "include"} {
+			property := schema.Properties[field]
+			property.Type, property.Types = "array", nil
+			property.MinItems = new(1)
+			property.UniqueItems = true
+			property.Items.Pattern = `^\S(?:[\s\S]*\S)?$`
+		}
+		schema.Properties["include"].Items.Enum = []any{"results", "artifacts", "decisions"}
+	case "MissionContinuationPolicy", "MissionContinuationPolicyRequest":
+		schema.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
+		for _, field := range []string{"aggregate_results", "model_review"} {
+			property := schema.Properties[field]
+			property.Type, property.Types = "", []string{"array", "null"}
+			property.UniqueItems = true
+			property.Items.Pattern = `^\S(?:[\s\S]*\S)?$`
+		}
+		schema.Properties["aggregate_results"].Description = "Action names whose direct child results are grouped for continuation. Omitted, null or empty disables this override."
+		schema.Properties["model_review"].Description = "Action names whose valid proposals require model review instead of automatic continuation. May overlap aggregate_results; omitted, null or empty disables this override. Failures and empty proposals still require review."
+	case "MissionPolicies", "MissionPoliciesRequest":
+		schema.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
+		schema.Description = "Optional continuation, completion and sharing policies retained in each operation. An empty object declares no policy overrides; completion defaults to model."
+	case "MissionCompletionPolicy", "MissionCompletionPolicyRequest":
+		schema.Description = "Optional mission-wide completion policy retained in each operation. Omitted or null defaults to model; a present object requires decision_by. Operator requires operator-origin completion with no timed model fallback."
+		schema.Required = []string{"decision_by"}
+		schema.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
+		schema.Properties["decision_by"].Enum = []any{"model", "operator"}
+		schema.Properties["decision_by"].Description = "Required completion decision maker. operator requires completion through an operator channel; model also permits model-origin completion. The controller uses the operation's retained mission policy."
+	}
+}
+
+func openAPIHealthPaths() map[string]any {
+	return map[string]any{
 		"/aboutz": map[string]any{"get": map[string]any{
 			"operationId": "getAbout", "summary": "Deployment information", "tags": []string{"Server"}, "security": []any{},
 			"description": "Public deployment metadata. Host, origin and trusted-proxy rules still apply. HEAD returns the same headers without a body.",
@@ -171,6 +228,9 @@ func openAPIDocument() ([]byte, error) {
 			},
 		}},
 	}
+}
+
+func openAPICatalogPaths(paths map[string]any) {
 	for _, catalog := range []struct {
 		path, model, parameter, missingCode string
 	}{
@@ -192,42 +252,28 @@ func openAPIDocument() ([]byte, error) {
 		detail["responses"].(map[string]any)["404"] = endpoints.OpenAPIResponse(catalog.missingCode, endpoints.OpenAPIRef("Error"))
 		paths["/api/v1/"+catalog.path+"/{"+catalog.parameter+"}"] = map[string]any{"get": detail}
 	}
-	openAPISessionPaths(paths)
-	openAPICreateMissionPath(paths)
-	openAPIUpdateMissionPath(paths)
-	openAPIDeleteMissionPath(paths)
+}
+
+func openAPIReportPath(paths map[string]any) {
 	report := endpoints.OpenAPIQueryOperation("getReport", "Get a report", "Reports", endpoints.OpenAPIRef("Report"))
 	report["description"] = "Returns the full immutable saved report directly from the report store. Reads do not execute work or change saved state."
 	report["parameters"] = []any{openAPIUUIDParameter("report_id")}
 	report["responses"].(map[string]any)["400"] = endpoints.OpenAPIResponse("invalid_report_id or invalid_request_origin", endpoints.OpenAPIRef("Error"))
 	report["responses"].(map[string]any)["404"] = endpoints.OpenAPIResponse("report_not_found", endpoints.OpenAPIRef("Error"))
 	paths["/api/v1/reports/{report_id}"] = map[string]any{"get": report}
-	openAPIArtifactPaths(paths)
+}
+
+func registerEndpointOpenAPI(paths, components map[string]any, options *jsonschema.ForOptions) error {
 	if err := operationendpoints.RegisterOpenAPI(paths, components, options); err != nil {
-		return nil, err
+		return err
 	}
 	if err := secretendpoints.RegisterOpenAPI(paths, components, options); err != nil {
-		return nil, err
+		return err
 	}
 	if err := agentendpoints.RegisterOpenAPI(paths, components, options); err != nil {
-		return nil, err
+		return err
 	}
-	return json.Marshal(map[string]any{
-		"openapi": "3.1.0",
-		"info": map[string]any{
-			"title": "Commander API", "version": "0.9.2",
-			"description": "Create, update or delete reusable missions, read Commander catalogs, saved operation state, reports and artifacts, manage encrypted secrets when enabled, or send operation commands to the controller over the bus. Health probes and deployment metadata are public; all resource requests require Basic authentication. Reads do not execute work or mutate saved records.",
-		},
-		"servers":  []any{map[string]any{"url": "/"}},
-		"security": []any{map[string]any{"basicAuth": []string{}}},
-		"paths":    paths,
-		"components": map[string]any{
-			"schemas": components,
-			"securitySchemes": map[string]any{"basicAuth": map[string]any{
-				"type": "http", "scheme": "basic", "description": "API_USERNAME and API_PASSWORD configured on the server. Use HTTPS outside localhost.",
-			}},
-		},
-	})
+	return nil
 }
 
 func constrainMissionRequestSchema(schema *jsonschema.Schema, model string) {

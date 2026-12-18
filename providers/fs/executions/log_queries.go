@@ -31,13 +31,10 @@ func (s *ExecutionFsStore) ListLogs(ctx context.Context, query executions.LogQue
 	}
 	after := uint64(0)
 	if query.AfterLogID != "" {
-		if anchor.Sequence > index.Committed || !query.Matches(anchor.Log) {
-			return nil, executions.ErrUnknownLog
-		}
-		if err := s.checkLogPosition(ctx, index, anchor); err != nil {
+		after, err = s.anchorSequence(ctx, query, index, anchor)
+		if err != nil {
 			return nil, err
 		}
-		after = anchor.Sequence
 	}
 	if query.Order == executions.LogOrderDescending {
 		before := index.Committed
@@ -46,8 +43,24 @@ func (s *ExecutionFsStore) ListLogs(ctx context.Context, query executions.LogQue
 		}
 		return s.descendingLogs(ctx, query, before)
 	}
+	return s.ascendingLogs(ctx, query, after, index.Committed)
+}
+
+// anchorSequence verifies a committed AfterLogID anchor and returns its private
+// position.
+func (s *ExecutionFsStore) anchorSequence(ctx context.Context, query executions.LogQuery, index logIndex, anchor storedLog) (uint64, error) {
+	if anchor.Sequence > index.Committed || !query.Matches(anchor.Log) {
+		return 0, executions.ErrUnknownLog
+	}
+	if err := s.checkLogPosition(ctx, index, anchor); err != nil {
+		return 0, err
+	}
+	return anchor.Sequence, nil
+}
+
+func (s *ExecutionFsStore) ascendingLogs(ctx context.Context, query executions.LogQuery, after, head uint64) ([]executions.Log, error) {
 	items := make([]executions.Log, 0)
-	for sequence := after; sequence < index.Committed && len(items) < query.Limit; {
+	for sequence := after; sequence < head && len(items) < query.Limit; {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

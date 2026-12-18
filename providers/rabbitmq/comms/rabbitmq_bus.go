@@ -53,12 +53,8 @@ func NewRabbitMQBus(ctx context.Context, address string, options Options) (*Rabb
 	if options.Prefetch == 0 {
 		options.Prefetch = 16
 	}
-	uri, err := url.Parse(address)
-	if err != nil || uri.Hostname() == "" || (uri.Scheme != "amqp" && uri.Scheme != "amqps") {
-		return nil, errors.New("RabbitMQ URL must use amqp:// or amqps:// with a hostname")
-	}
-	if _, err := amqp.ParseURI(address); err != nil {
-		return nil, errors.New("invalid RabbitMQ URL")
+	if err := validateAddress(address); err != nil {
+		return nil, err
 	}
 	setup, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
@@ -68,6 +64,31 @@ func NewRabbitMQBus(ctx context.Context, address string, options Options) (*Rabb
 	}
 	stop := abortOnCancel(setup, conn.socket)
 	defer stop()
+	channel, err := openPublisherChannel(setup, conn)
+	if err != nil {
+		_ = conn.close()
+		return nil, transportError(setup, "initialize", err)
+	}
+	lifetime, close := context.WithCancel(context.Background())
+	return &RabbitMQBus{address: address, prefetch: options.Prefetch, publisher: conn, channel: channel,
+		returns: channel.NotifyReturn(make(chan amqp.Return, 1)), publishGate: make(chan struct{}, 1),
+		ctx: lifetime, cancel: close, subs: make(map[*subscription]struct{})}, nil
+}
+
+func validateAddress(address string) error {
+	uri, err := url.Parse(address)
+	if err != nil || uri.Hostname() == "" || (uri.Scheme != "amqp" && uri.Scheme != "amqps") {
+		return errors.New("RabbitMQ URL must use amqp:// or amqps:// with a hostname")
+	}
+	if _, err := amqp.ParseURI(address); err != nil {
+		return errors.New("invalid RabbitMQ URL")
+	}
+	return nil
+}
+
+// openPublisherChannel declares the topology on a confirm-mode channel. The
+// caller closes the connection on error, which also releases the channel.
+func openPublisherChannel(setup context.Context, conn *connection) (*amqp.Channel, error) {
 	channel, err := conn.Channel()
 	if err == nil {
 		err = declareTopology(channel)
@@ -78,14 +99,7 @@ func NewRabbitMQBus(ctx context.Context, address string, options Options) (*Rabb
 	if err == nil {
 		err = setup.Err()
 	}
-	if err != nil {
-		_ = conn.close()
-		return nil, transportError(setup, "initialize", err)
-	}
-	lifetime, close := context.WithCancel(context.Background())
-	return &RabbitMQBus{address: address, prefetch: options.Prefetch, publisher: conn, channel: channel,
-		returns: channel.NotifyReturn(make(chan amqp.Return, 1)), publishGate: make(chan struct{}, 1),
-		ctx: lifetime, cancel: close, subs: make(map[*subscription]struct{})}, nil
+	return channel, err
 }
 
 func (b *RabbitMQBus) Publish(ctx context.Context, topic string, message messages.Message) error {

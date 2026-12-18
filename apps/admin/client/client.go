@@ -123,26 +123,12 @@ func (c *Client) Request(ctx context.Context, method, path string, body []byte) 
 
 // Mutation failures may represent a completed write; they are never retried.
 func (c *Client) Do(ctx context.Context, method, path string, body []byte, responseLimit int) (Response, error) {
-	if err := ctx.Err(); err != nil {
+	if err := validateRequest(ctx, method, path, body, responseLimit); err != nil {
 		return Response{}, err
 	}
-	if !validMethod(method) || !validPath(path) {
-		return Response{}, errors.New("invalid API request method or path")
-	}
-	if responseLimit < 1 || responseLimit > maxResponseBytes {
-		return Response{}, errors.New("API response limit must be between 1 byte and 4 MiB")
-	}
-	if len(body) > maxResponseBytes || len(body) > 0 && !json.Valid(body) {
-		return Response{}, errors.New("API request body must be JSON within the 4 MiB limit")
-	}
-	request, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, bytes.NewReader(body))
+	request, err := c.newRequest(ctx, method, path, body)
 	if err != nil {
-		return Response{}, errors.New("could not create API request")
-	}
-	request.SetBasicAuth(c.credentials.Username, c.credentials.Password)
-	request.Header.Set("Accept", "application/json")
-	if len(body) > 0 {
-		request.Header.Set("Content-Type", "application/json")
+		return Response{}, err
 	}
 	mutation := method != http.MethodGet && method != http.MethodHead
 	response, err := c.http.Do(request)
@@ -153,6 +139,40 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte, respo
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return Response{}, responseError(response, mutation)
 	}
+	return readResponse(ctx, response, method, responseLimit, mutation)
+}
+
+func validateRequest(ctx context.Context, method, path string, body []byte, responseLimit int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !validMethod(method) || !validPath(path) {
+		return errors.New("invalid API request method or path")
+	}
+	if responseLimit < 1 || responseLimit > maxResponseBytes {
+		return errors.New("API response limit must be between 1 byte and 4 MiB")
+	}
+	if len(body) > maxResponseBytes || len(body) > 0 && !json.Valid(body) {
+		return errors.New("API request body must be JSON within the 4 MiB limit")
+	}
+	return nil
+}
+
+func (c *Client) newRequest(ctx context.Context, method, path string, body []byte) (*http.Request, error) {
+	request, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.New("could not create API request")
+	}
+	request.SetBasicAuth(c.credentials.Username, c.credentials.Password)
+	request.Header.Set("Accept", "application/json")
+	if len(body) > 0 {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return request, nil
+}
+
+// readResponse clears partially read or rejected data before returning a failure.
+func readResponse(ctx context.Context, response *http.Response, method string, responseLimit int, mutation bool) (Response, error) {
 	data, err := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
 	if err != nil {
 		clear(data)

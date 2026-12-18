@@ -42,18 +42,7 @@ func List(ctx context.Context, api *client.Client, filter Filter) ([]Session, er
 	if err := filter.Validate(); err != nil {
 		return nil, err
 	}
-	path := collectionPath
-	query := url.Values{}
-	if filter.ScopeID != "" {
-		query.Set("scope_id", filter.ScopeID)
-	}
-	if filter.OwnerAgentID != "" {
-		query.Set("owner_agent_id", filter.OwnerAgentID)
-	}
-	if len(query) != 0 {
-		path += "?" + query.Encode()
-	}
-	response, err := api.Do(ctx, http.MethodGet, path, nil, maxListBytes)
+	response, err := api.Do(ctx, http.MethodGet, listPath(filter), nil, maxListBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -66,13 +55,32 @@ func List(ctx context.Context, api *client.Client, filter Filter) ([]Session, er
 	}
 	seen := make(map[string]bool)
 	for _, item := range envelope.Items {
-		if !item.valid() || seen[item.ID] || filter.ScopeID != "" && item.ScopeID != filter.ScopeID ||
-			filter.OwnerAgentID != "" && item.OwnerAgentID != filter.OwnerAgentID {
+		if !item.valid() || seen[item.ID] || !matchesFilter(item, filter) {
 			return nil, client.ErrInvalidResponse
 		}
 		seen[item.ID] = true
 	}
 	return envelope.Items, nil
+}
+
+func listPath(filter Filter) string {
+	path := collectionPath
+	query := url.Values{}
+	if filter.ScopeID != "" {
+		query.Set("scope_id", filter.ScopeID)
+	}
+	if filter.OwnerAgentID != "" {
+		query.Set("owner_agent_id", filter.OwnerAgentID)
+	}
+	if len(query) != 0 {
+		path += "?" + query.Encode()
+	}
+	return path
+}
+
+func matchesFilter(item Session, filter Filter) bool {
+	return (filter.ScopeID == "" || item.ScopeID == filter.ScopeID) &&
+		(filter.OwnerAgentID == "" || item.OwnerAgentID == filter.OwnerAgentID)
 }
 
 func Get(ctx context.Context, api *client.Client, sessionID string) (Session, error) {
