@@ -270,13 +270,23 @@ func (a *Agent) discoverAction(ctx context.Context, t action.Executor, scope *en
 	return nil
 }
 
-// Work executes one externally selected action. Serve uses the same execution and
-// artifact path, adding the command ID to artifact ownership and replies.
-func (a *Agent) Work(ctx context.Context, call ActionCall) (ActionOutput, error) {
-	return a.work(ctx, call, "", false, nil)
+// Work executes one externally selected action without a controller. Serve uses
+// the same execution and artifact path, adding the command ID to artifact
+// ownership and replies. An optional runtime supplies the controller services
+// the action may use; without one they are unavailable. Work is refused while
+// the agent serves.
+func (a *Agent) Work(ctx context.Context, call ActionCall, runtime ...Runtime) (ActionOutput, error) {
+	if len(runtime) > 1 {
+		return ActionOutput{}, errors.New("work accepts at most one runtime")
+	}
+	var local Runtime
+	if len(runtime) == 1 {
+		local = runtime[0]
+	}
+	return a.work(ctx, call, "", local, false, nil)
 }
 
-func (a *Agent) work(ctx context.Context, call ActionCall, commandID string, fromServer bool, announce func(context.Context, AgentSnapshot) error) (output ActionOutput, workErr error) {
+func (a *Agent) work(ctx context.Context, call ActionCall, commandID string, runtime Runtime, fromServer bool, announce func(context.Context, AgentSnapshot) error) (output ActionOutput, workErr error) {
 	if err := a.claimAction(ctx, fromServer); err != nil {
 		return ActionOutput{}, err
 	}
@@ -328,7 +338,7 @@ func (a *Agent) work(ctx context.Context, call ActionCall, commandID string, fro
 		description := a.describeAction(t.Action())
 		if description.Name == call.ActionName {
 			run := actionRun{executor: t, description: description, call: call, commandID: commandID,
-				fromServer: fromServer, announce: announce, endContext: endContext}
+				runtime: runtime, fromServer: fromServer, announce: announce, endContext: endContext}
 			return a.runAction(ctx, executionContext, run)
 		}
 	}
@@ -364,6 +374,7 @@ type actionRun struct {
 	description actionmodel.Action
 	call        ActionCall
 	commandID   string
+	runtime     Runtime
 	fromServer  bool
 	announce    func(context.Context, AgentSnapshot) error
 	endContext  func()
@@ -376,14 +387,24 @@ func (a *Agent) runAction(ctx, executionContext context.Context, run actionRun) 
 	if err := a.prepareSession(ctx, call, run.commandID, run.fromServer, description.SessionMode); err != nil {
 		return ActionOutput{}, err
 	}
-	if description.Status != action.Ready {
-		return ActionOutput{}, fmt.Errorf("action %q is not ready; run discovery first", call.ActionName)
+	var local Services
+	closeLocal := func() {}
+	if !run.fromServer {
+		var err error
+		execution := action.Execution{OperationID: call.OperationID, TaskID: call.TaskID}
+		if local, closeLocal, err = bindLocal(executionContext, run.runtime, execution, run.executor.Action()); err != nil {
+			return ActionOutput{}, err
+		}
+	}
+	defer closeLocal()
+	if err := checkReady(run.executor, description, local.Secrets); err != nil {
+		return ActionOutput{}, err
 	}
 	input := append(json.RawMessage(nil), call.Input...)
 	if len(input) == 0 {
 		input = json.RawMessage(`{}`)
 	}
-	executionContext = withExecutionProviders(ctx, executionContext, call, run.commandID, description.Name, run.fromServer)
+	executionContext = withExecutionProviders(ctx, executionContext, call, run.commandID, description.Name, run.fromServer, local)
 	executionContext = action.WithSession(executionContext, call.Session)
 	var waits *workSecretWaits
 	if run.fromServer {
@@ -393,9 +414,10 @@ func (a *Agent) runAction(ctx, executionContext context.Context, run actionRun) 
 	endExecution := func() {
 		run.endContext()
 		waits.finish()
+		closeLocal()
 	}
 	defer endExecution()
-	result, err := run.executor.Run(a.secretContext(executionContext, description, waits), input)
+	result, err := run.executor.Run(a.localSecretContext(executionContext, description, waits, local.Secrets), input)
 	endExecution()
 	if err != nil {
 		return ActionOutput{}, err
@@ -410,14 +432,14 @@ func (a *Agent) runAction(ctx, executionContext context.Context, run actionRun) 
 }
 
 // withExecutionProviders sets the checkpoint, question and log providers. Server
-// work uses the clients the serving agent placed in ctx; otherwise, and for
-// missing clients, the providers are nil.
-func withExecutionProviders(ctx, executionContext context.Context, call ActionCall, commandID, actionName string, fromServer bool) context.Context {
-	var checkpoints action.CheckpointProvider
-	var questions action.QuestionProvider
-	var logs action.LogProvider
+// work uses the clients the serving agent placed in ctx, and missing clients
+// leave providers nil. Standalone work uses only its local services.
+func withExecutionProviders(ctx, executionContext context.Context, call ActionCall, commandID, actionName string, fromServer bool, local Services) context.Context {
+	checkpoints, questions, logs := local.Checkpoints, local.Questions, local.Logs
 	if fromServer {
 		checkpoints, questions, logs = serverProviders(ctx, executionContext, call, commandID, actionName)
+	} else {
+		executionContext = action.WithSharedData(executionContext, local.SharedData)
 	}
 	executionContext = action.WithCheckpoints(executionContext, checkpoints)
 	executionContext = action.WithQuestions(executionContext, questions)

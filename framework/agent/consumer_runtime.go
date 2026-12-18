@@ -25,7 +25,7 @@ func (r agentRuntime) Execute(ctx context.Context, call ActionCall, commandID st
 	ctx = context.WithValue(ctx, questionClientKey{}, r.questions)
 	ctx = context.WithValue(ctx, logClientKey{}, r.logs)
 	ctx = context.WithValue(ctx, sharedDataClientKey{}, r.sharing)
-	return r.agent.work(ctx, call, commandID, true, func(ctx context.Context, snapshot AgentSnapshot) error {
+	return r.agent.work(ctx, call, commandID, nil, true, func(ctx context.Context, snapshot AgentSnapshot) error {
 		publication, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		// These observations must not resolve the pending command. Its result

@@ -280,6 +280,16 @@
   checkpoints; uncertain writes must be reconciled before proceeding. Keep
   snapshots independent and secrets/file contents out of checkpoints. Checkpoints
   do not authorize retry or transfer execution ownership.
+- Standalone [`Agent.Work`](agent/agent.go) accepts an optional [`Runtime`](agent/runtime.go)
+  that binds per-execution `Services` for development and tests without a
+  controller; `LocalRuntime` supplies fixed providers; omitted or nil leaves capabilities
+  unavailable. Work never reads providers from the caller's context. Local secret
+  reads stay limited to the action's `RequiredSecrets`; supplied local secrets
+  replace controller delivery in readiness, so missing names fail before `Run`
+  without exposing values. Discovery and `Describe` still report controller-delivered
+  secrets, and session actions still require a framework dispatch. `Serve` keeps
+  its unexported bus path; never let a caller-supplied runtime announce state or
+  act as the controller.
 - [`action.LoadCheckpoint` and `action.SaveCheckpoint`](agent/action/checkpoints.go)
   use an execution-scoped capability injected only during controller-dispatched
   work in `Agent.Serve`. Bind identities from the accepted command, overriding
