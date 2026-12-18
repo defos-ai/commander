@@ -34,6 +34,19 @@ func (record RequestRecord) Validate() error {
 		}
 		return nil
 	}
+	if err := record.validateDelivery(); err != nil {
+		return err
+	}
+	if record.Request.Status != Fulfilled {
+		if record.Installation != nil {
+			return errors.New("unfulfilled secret request must not have an installation")
+		}
+		return nil
+	}
+	return record.validateFulfillment()
+}
+
+func (record RequestRecord) validateDelivery() error {
 	if record.Delivery != nil {
 		if err := record.Delivery.Validate(); err != nil {
 			return err
@@ -45,12 +58,10 @@ func (record RequestRecord) Validate() error {
 			return errors.New("secret request cannot settle before its reserved delivery")
 		}
 	}
-	if record.Request.Status != Fulfilled {
-		if record.Installation != nil {
-			return errors.New("unfulfilled secret request must not have an installation")
-		}
-		return nil
-	}
+	return nil
+}
+
+func (record RequestRecord) validateFulfillment() error {
 	if record.Delivery == nil || record.Installation == nil {
 		return errors.New("fulfilled secret request requires its delivery and installation")
 	}

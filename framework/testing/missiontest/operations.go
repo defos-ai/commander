@@ -131,27 +131,49 @@ func (d *Driver) cleanup(operationID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	path := "/api/v1/operations/" + operationID
-	var operation operations.Operation
-	err := d.call(ctx, http.MethodGet, path, nil, http.StatusOK, &operation)
-	if hasStatus(err, http.StatusNotFound) {
-		return
-	}
-	if err != nil {
-		d.t.Errorf("missiontest: could not read owned operation %s during cleanup: %v", operationID, err)
-		return
-	}
-	if operation.ID != operationID {
-		d.t.Errorf("missiontest: cleanup response does not identify owned operation %s", operationID)
+	operation, ok := d.readOwnedOperation(ctx, path, operationID)
+	if !ok {
 		return
 	}
 	if !operation.Status.Terminal() {
-		var cancelled operations.Operation
-		// Cancellation may commit before an error. Subsequent reads reconcile it;
-		// no second submission may cancel work against a newer state.
-		if d.call(ctx, http.MethodPost, path+"/cancel", nil, http.StatusOK, &cancelled) == nil && cancelled.ID == operationID {
-			operation = cancelled
-		}
+		operation = d.cancelOwnedOperation(ctx, path, operationID, operation)
 	}
+	d.awaitOwnedWorkSettled(ctx, path, operationID, operation)
+}
+
+// readOwnedOperation reports false when cleanup has nothing left to do: the
+// operation is gone or the read failed, which it records as a test error.
+func (d *Driver) readOwnedOperation(ctx context.Context, path, operationID string) (operations.Operation, bool) {
+	d.t.Helper()
+	var operation operations.Operation
+	err := d.call(ctx, http.MethodGet, path, nil, http.StatusOK, &operation)
+	if hasStatus(err, http.StatusNotFound) {
+		return operation, false
+	}
+	if err != nil {
+		d.t.Errorf("missiontest: could not read owned operation %s during cleanup: %v", operationID, err)
+		return operation, false
+	}
+	if operation.ID != operationID {
+		d.t.Errorf("missiontest: cleanup response does not identify owned operation %s", operationID)
+		return operation, false
+	}
+	return operation, true
+}
+
+func (d *Driver) cancelOwnedOperation(ctx context.Context, path, operationID string, operation operations.Operation) operations.Operation {
+	var cancelled operations.Operation
+	// Cancellation may commit before an error. Subsequent reads reconcile it;
+	// no second submission may cancel work against a newer state.
+	if d.call(ctx, http.MethodPost, path+"/cancel", nil, http.StatusOK, &cancelled) == nil && cancelled.ID == operationID {
+		return cancelled
+	}
+	return operation
+}
+
+func (d *Driver) awaitOwnedWorkSettled(ctx context.Context, path, operationID string, operation operations.Operation) {
+	d.t.Helper()
+	var err error
 	for {
 		active := false
 		if ctx.Err() == nil && operation.AssessProgress(time.Now()).Settled {

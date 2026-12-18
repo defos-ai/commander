@@ -133,6 +133,19 @@ func (q Question) validateNew() error {
 	if !id.Valid(q.ID) || q.TaskID != "" && !id.Valid(q.TaskID) {
 		return errors.New("question and task IDs must be canonical UUIDs")
 	}
+	if err := q.validateExecutionFields(); err != nil {
+		return err
+	}
+	if q.Status != QuestionPending || q.Answer != "" || q.AnsweredAt != nil || q.AnsweredBy != "" {
+		return errors.New("new question must be pending without an answer")
+	}
+	if q.AskedAt.IsZero() || !q.FallbackAt.After(q.AskedAt) {
+		return errors.New("question requires an ask time and a later model fallback time")
+	}
+	return q.validateTextAndOptions()
+}
+
+func (q Question) validateExecutionFields() error {
 	if q.CommandID != "" || q.Key != "" {
 		if !id.Valid(q.CommandID) || q.TaskID == "" {
 			return errors.New("execution question requires task and command UUIDs")
@@ -141,12 +154,10 @@ func (q Question) validateNew() error {
 			return err
 		}
 	}
-	if q.Status != QuestionPending || q.Answer != "" || q.AnsweredAt != nil || q.AnsweredBy != "" {
-		return errors.New("new question must be pending without an answer")
-	}
-	if q.AskedAt.IsZero() || !q.FallbackAt.After(q.AskedAt) {
-		return errors.New("question requires an ask time and a later model fallback time")
-	}
+	return nil
+}
+
+func (q Question) validateTextAndOptions() error {
 	if strings.TrimSpace(q.Text) == "" {
 		return errors.New("question text must not be blank")
 	}

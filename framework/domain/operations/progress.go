@@ -20,6 +20,17 @@ type Progress struct {
 func (o Operation) AssessProgress(now time.Time) Progress {
 	terminal := o.Status.Terminal()
 	result := Progress{TaskCounts: make(map[TaskStatus]int), TotalTasks: len(o.Tasks)}
+	o.tallyTasks(&result, terminal)
+	result.Settled = terminal && result.FinishedTasks == result.TotalTasks
+	if terminal {
+		return result
+	}
+
+	o.attachLatestPendingQuestion(&result)
+	return result
+}
+
+func (o Operation) tallyTasks(result *Progress, terminal bool) {
 	for _, task := range o.Tasks {
 		result.TaskCounts[task.Status]++
 		// Interrupted work has an unknown outcome even if FinishedAt is set.
@@ -31,11 +42,11 @@ func (o Operation) AssessProgress(now time.Time) Progress {
 			result.PendingDecisions++
 		}
 	}
-	result.Settled = terminal && result.FinishedTasks == result.TotalTasks
-	if terminal {
-		return result
-	}
+}
 
+// attachLatestPendingQuestion reports the newest pending question, preferring
+// the larger ID when ask times tie, and how many other questions remain.
+func (o Operation) attachLatestPendingQuestion(result *Progress) {
 	var latest *Question
 	for i := range o.Questions {
 		question := &o.Questions[i]
@@ -52,5 +63,4 @@ func (o Operation) AssessProgress(now time.Time) Progress {
 		result.LastQuestion = &question
 		result.RemainingQuestions = result.PendingQuestions - 1
 	}
-	return result
 }

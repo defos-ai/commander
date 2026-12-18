@@ -92,23 +92,33 @@ func (r *executionQuestions) Question(ctx context.Context, key, text string, opt
 			if err := r.contextError(caller); err != nil {
 				return operations.Question{}, err
 			}
-			switch reply.Error {
-			case agentevents.QuestionConflict:
-				return operations.Question{}, action.ErrQuestionConflict
-			case agentevents.QuestionInactive:
-				return operations.Question{}, action.ErrQuestionsUnavailable
-			case "":
-				if reply.Question.Status == operations.QuestionAnswered {
-					return reply.Question.Clone(), nil
-				}
-			default:
-				return operations.Question{}, action.ErrQuestionRejected
+			if question, done, err := answerFromReply(reply); done {
+				return question, err
 			}
 		case <-ticker.C:
 			if err := publish(); err != nil {
 				return operations.Question{}, err
 			}
 		}
+	}
+}
+
+// answerFromReply maps a controller reply to the question result. It reports
+// done=false for an accepted question that is not answered yet, so the caller
+// keeps waiting.
+func answerFromReply(reply agentevents.QuestionResponse) (question operations.Question, done bool, err error) {
+	switch reply.Error {
+	case agentevents.QuestionConflict:
+		return operations.Question{}, true, action.ErrQuestionConflict
+	case agentevents.QuestionInactive:
+		return operations.Question{}, true, action.ErrQuestionsUnavailable
+	case "":
+		if reply.Question.Status == operations.QuestionAnswered {
+			return reply.Question.Clone(), true, nil
+		}
+		return operations.Question{}, false, nil
+	default:
+		return operations.Question{}, true, action.ErrQuestionRejected
 	}
 }
 

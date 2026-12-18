@@ -242,6 +242,10 @@ func (m Manifest) Validate() error {
 	if err := agents.ValidateDependencies(m.Dependencies); err != nil {
 		return err
 	}
+	return m.validateDelivery()
+}
+
+func (m Manifest) validateDelivery() error {
 	if m.Native == nil && m.Docker == nil {
 		return errors.New("agent manifest needs a native or Docker delivery mode")
 	}
@@ -249,21 +253,28 @@ func (m Manifest) Validate() error {
 		return errors.New("agent manifest native mode must contain at least one platform")
 	}
 	for platform, asset := range m.Native {
-		if !platformPattern.MatchString(platform) {
-			return fmt.Errorf("invalid native platform %q; expected GOOS/GOARCH", platform)
-		}
-		// IsLocal also rejects Windows device names, which can match the regex.
-		if !assetPattern.MatchString(asset.Asset) || !filepath.IsLocal(asset.Asset) || strings.HasSuffix(asset.Asset, ".") {
-			return fmt.Errorf("native platform %q needs a safe asset basename", platform)
-		}
-		if !validSHA256(asset.SHA256) {
-			return fmt.Errorf("native platform %q needs a 64-character lowercase SHA-256 checksum", platform)
+		if err := validateNativeAsset(platform, asset); err != nil {
+			return err
 		}
 	}
 	if m.Docker != nil {
 		if err := validateImage(m.Docker.Image); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateNativeAsset(platform string, asset NativeAsset) error {
+	if !platformPattern.MatchString(platform) {
+		return fmt.Errorf("invalid native platform %q; expected GOOS/GOARCH", platform)
+	}
+	// IsLocal also rejects Windows device names, which can match the regex.
+	if !assetPattern.MatchString(asset.Asset) || !filepath.IsLocal(asset.Asset) || strings.HasSuffix(asset.Asset, ".") {
+		return fmt.Errorf("native platform %q needs a safe asset basename", platform)
+	}
+	if !validSHA256(asset.SHA256) {
+		return fmt.Errorf("native platform %q needs a 64-character lowercase SHA-256 checksum", platform)
 	}
 	return nil
 }

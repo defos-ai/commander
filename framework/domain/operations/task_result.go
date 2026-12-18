@@ -32,35 +32,11 @@ func (o *Operation) FinishTask(result TaskResult) (bool, error) {
 		return false, ErrUnknownTask
 	}
 	task := &o.Tasks[index]
-	if task.OperationID != o.ID || task.CommandID != task.ID || task.AgentID != result.AgentID {
-		return false, ErrOperationConflict
-	}
-	if result.Result != nil && result.Result.ActionName != task.ActionName {
-		return false, ErrOperationConflict
-	}
-	switch task.Status {
-	case TaskSucceeded, TaskFailed:
-		// A late observer timeout cannot replace a known execution outcome.
-		if result.Status == TaskInterrupted || sameTaskResult(*task, result) {
-			return false, nil
-		}
-		return false, ErrOperationConflict
-	case TaskInterrupted:
-		if sameTaskResult(*task, result) {
-			return false, nil
-		}
-	case TaskRunning:
-	default:
-		return false, ErrOperationConflict
+	if replayed, err := checkTaskResult(task, result, o.ID); replayed || err != nil {
+		return false, err
 	}
 
-	finished := result.FinishedAt.UTC()
-	task.Status, task.Error, task.FinishedAt = result.Status, result.Error, &finished
-	task.Result = nil
-	if result.Result != nil {
-		output := result.Result.Clone()
-		task.Result = &output
-	}
+	recordTaskOutcome(task, result)
 	if err := continueTask(o, result.TaskID, result.Status == TaskSucceeded); err != nil {
 		return false, err
 	}
@@ -76,6 +52,43 @@ func (o *Operation) FinishTask(result TaskResult) (bool, error) {
 	o.finishBatches()
 	o.UpdatedAt = time.Now().UTC()
 	return true, nil
+}
+
+// checkTaskResult validates a result against the saved task. It reports true
+// when the outcome is already recorded and the result must change nothing.
+func checkTaskResult(task *Task, result TaskResult, operationID string) (bool, error) {
+	if task.OperationID != operationID || task.CommandID != task.ID || task.AgentID != result.AgentID {
+		return false, ErrOperationConflict
+	}
+	if result.Result != nil && result.Result.ActionName != task.ActionName {
+		return false, ErrOperationConflict
+	}
+	switch task.Status {
+	case TaskSucceeded, TaskFailed:
+		// A late observer timeout cannot replace a known execution outcome.
+		if result.Status == TaskInterrupted || sameTaskResult(*task, result) {
+			return true, nil
+		}
+		return false, ErrOperationConflict
+	case TaskInterrupted:
+		if sameTaskResult(*task, result) {
+			return true, nil
+		}
+	case TaskRunning:
+	default:
+		return false, ErrOperationConflict
+	}
+	return false, nil
+}
+
+func recordTaskOutcome(task *Task, result TaskResult) {
+	finished := result.FinishedAt.UTC()
+	task.Status, task.Error, task.FinishedAt = result.Status, result.Error, &finished
+	task.Result = nil
+	if result.Result != nil {
+		output := result.Result.Clone()
+		task.Result = &output
+	}
 }
 
 func (r TaskResult) validate() error {

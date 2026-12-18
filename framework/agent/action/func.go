@@ -105,26 +105,9 @@ func (f *Func[I, O]) Run(ctx context.Context, raw json.RawMessage) (Result, erro
 	if err := f.Check(); err != nil {
 		return Result{}, err
 	}
-	if err := validateObject(f.inputSchema, raw); err != nil {
-		return Result{}, fmt.Errorf("invalid action input: %w", err)
-	}
-	var input I
-	if f.newInput != nil {
-		input = f.newInput()
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
-		return Result{}, fmt.Errorf("decode action input: %w", err)
-	}
-	if validator, ok := any(&input).(interface{ Validate() error }); ok {
-		if err := validator.Validate(); err != nil {
-			return Result{}, fmt.Errorf("invalid action input: %w", err)
-		}
-	} else if validator, ok := any(input).(interface{ Validate() error }); ok {
-		if err := validator.Validate(); err != nil {
-			return Result{}, fmt.Errorf("invalid action input: %w", err)
-		}
+	input, err := f.decodeInput(raw)
+	if err != nil {
+		return Result{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
@@ -144,19 +127,59 @@ func (f *Func[I, O]) Run(ctx context.Context, raw json.RawMessage) (Result, erro
 		return Result{}, fmt.Errorf("invalid action output: %w", err)
 	}
 	if f.nextActions != nil {
-		actions, err := f.nextActions(ctx, input, output)
+		actions, err := f.proposeNextActions(ctx, input, output)
 		if err != nil {
-			return Result{}, fmt.Errorf("propose next actions: %w", err)
-		}
-		if err := actionmodel.ValidateNextActions(actions); err != nil {
 			return Result{}, err
 		}
-		result.NextActions = actionmodel.CloneNextActions(actions)
+		result.NextActions = actions
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
 	return result, nil
+}
+
+// decodeInput checks raw against the input schema, decodes it strictly over
+// the configured defaults and runs the input's Validate method, if any.
+func (f *Func[I, O]) decodeInput(raw json.RawMessage) (I, error) {
+	var input I
+	if err := validateObject(f.inputSchema, raw); err != nil {
+		return input, fmt.Errorf("invalid action input: %w", err)
+	}
+	if f.newInput != nil {
+		input = f.newInput()
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		return input, fmt.Errorf("decode action input: %w", err)
+	}
+	if err := validateInput(&input); err != nil {
+		return input, fmt.Errorf("invalid action input: %w", err)
+	}
+	return input, nil
+}
+
+// validateInput prefers a Validate method on *I over one on I.
+func validateInput[I any](input *I) error {
+	if validator, ok := any(input).(interface{ Validate() error }); ok {
+		return validator.Validate()
+	}
+	if validator, ok := any(*input).(interface{ Validate() error }); ok {
+		return validator.Validate()
+	}
+	return nil
+}
+
+func (f *Func[I, O]) proposeNextActions(ctx context.Context, input I, output O) ([]NextAction, error) {
+	actions, err := f.nextActions(ctx, input, output)
+	if err != nil {
+		return nil, fmt.Errorf("propose next actions: %w", err)
+	}
+	if err := actionmodel.ValidateNextActions(actions); err != nil {
+		return nil, err
+	}
+	return actionmodel.CloneNextActions(actions), nil
 }
 
 func funcSchema[T any](raw json.RawMessage) (*jsonschema.Resolved, json.RawMessage, error) {

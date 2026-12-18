@@ -136,10 +136,25 @@ func (a *Agent) prepareSession(ctx context.Context, call ActionCall, commandID s
 		}
 		return nil
 	}
+	binding := call.Session
+	if err := a.checkSessionBinding(binding, fromServer, mode); err != nil {
+		return err
+	}
+	if binding.CommandID == commandID {
+		if binding.Mode != sessions.Open || binding.TaskID != call.TaskID || binding.OperationID != call.OperationID {
+			return errors.New("session creation does not belong to this execution")
+		}
+		return a.config.Sessions.Prepare(ctx, binding.Claim())
+	}
+	return a.checkExistingSession(binding)
+}
+
+// checkSessionBinding verifies that a framework dispatch bound this process to
+// a session in the action's accepted mode.
+func (a *Agent) checkSessionBinding(binding *sessions.Binding, fromServer bool, mode string) error {
 	if mode != string(sessions.Open) && mode != string(sessions.Use) {
 		return errors.New("invalid session action mode")
 	}
-	binding := call.Session
 	if !fromServer || binding == nil || a.config.Sessions == nil {
 		return errors.New("session actions require a framework dispatch binding and provider")
 	}
@@ -152,12 +167,12 @@ func (a *Agent) prepareSession(ctx context.Context, call ActionCall, commandID s
 	if mode != string(binding.Mode) {
 		return errors.New("session binding disagrees with accepted action contract")
 	}
-	if binding.CommandID == commandID {
-		if binding.Mode != sessions.Open || binding.TaskID != call.TaskID || binding.OperationID != call.OperationID {
-			return errors.New("session creation does not belong to this execution")
-		}
-		return a.config.Sessions.Prepare(ctx, binding.Claim())
-	}
+	return nil
+}
+
+// checkExistingSession requires the first provider session with the bound
+// reference to be usable, and connected for use bindings.
+func (a *Agent) checkExistingSession(binding *sessions.Binding) error {
 	for _, item := range a.config.Sessions.Snapshot() {
 		if item.Reference == binding.Reference {
 			if item.State == "closed" || item.State == "lost" || item.State == "failed" {

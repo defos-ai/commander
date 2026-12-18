@@ -36,9 +36,30 @@ func (r *secretRuntime) requestTransient(ctx context.Context, waits *workSecretW
 	if r == nil || waits == nil {
 		return nil, action.ErrSecretUnavailable
 	}
+	request, message, err := r.newTransientRequest(ctx, waits, name)
+	if err != nil {
+		return nil, err
+	}
+	wait, service, err := r.registerTransient(ctx, waits.context, request, message)
+	if err != nil {
+		return nil, err
+	}
+	defer r.finishTransient(wait)
+	done, err := waits.begin(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	r.notify()
+	return r.awaitTransient(ctx, waits.context, service, wait)
+}
+
+// newTransientRequest builds a request for the current command that expires at
+// the earliest of the request TTL and the command and context deadlines.
+func (r *secretRuntime) newTransientRequest(ctx context.Context, waits *workSecretWaits, name string) (secrets.Request, messages.Message, error) {
 	execution, ok := action.ExecutionFromContext(waits.context)
 	if !ok || execution.CommandID != waits.commandID || execution.OperationID == "" {
-		return nil, action.ErrSecretUnavailable
+		return secrets.Request{}, messages.Message{}, action.ErrSecretUnavailable
 	}
 	now := time.Now().UTC()
 	deadline := now.Add(r.config.RequestTTL)
@@ -48,7 +69,7 @@ func (r *secretRuntime) requestTransient(ctx context.Context, waits *workSecretW
 		}
 	}
 	if !now.Before(deadline) {
-		return nil, context.DeadlineExceeded
+		return secrets.Request{}, messages.Message{}, context.DeadlineExceeded
 	}
 	request := secrets.Request{
 		ID: id.New(), Type: secrets.SecretTransient, Key: secrets.Key{Name: name},
@@ -58,32 +79,36 @@ func (r *secretRuntime) requestTransient(ctx context.Context, waits *workSecretW
 	}
 	message, err := controllerevents.NewSecretSyncRequested(request)
 	if err != nil {
-		return nil, action.ErrSecretUnavailable
+		return secrets.Request{}, messages.Message{}, action.ErrSecretUnavailable
 	}
+	return request, message, nil
+}
+
+// registerTransient records the wait for synchronization and returns it with
+// the service context, unless the service or a caller context has ended.
+func (r *secretRuntime) registerTransient(ctx, execution context.Context, request secrets.Request, message messages.Message) (*transientSecretWait, context.Context, error) {
 	r.mu.Lock()
 	service := r.service
-	if service == nil || requestCanceled(ctx, waits.context, service) != nil {
+	if service == nil || requestCanceled(ctx, execution, service) != nil {
 		r.mu.Unlock()
-		if err := requestCanceled(ctx, waits.context, service); err != nil {
-			return nil, err
+		if err := requestCanceled(ctx, execution, service); err != nil {
+			return nil, nil, err
 		}
-		return nil, action.ErrSecretUnavailable
+		return nil, nil, action.ErrSecretUnavailable
 	}
-	wait := &transientSecretWait{request: request, message: message, caller: ctx, execution: waits.context}
+	wait := &transientSecretWait{request: request, message: message, caller: ctx, execution: execution}
 	r.transient[request.ID] = wait
 	r.mu.Unlock()
-	defer r.finishTransient(wait)
-	done, err := waits.begin(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	r.notify()
+	return wait, service, nil
+}
+
+func (r *secretRuntime) awaitTransient(ctx, execution, service context.Context, wait *transientSecretWait) ([]byte, error) {
+	deadline := wait.request.ExpiresAt
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	for {
 		r.mu.Lock()
-		if err := requestCanceled(ctx, waits.context, service); err != nil {
+		if err := requestCanceled(ctx, execution, service); err != nil {
 			r.mu.Unlock()
 			return nil, err
 		}
@@ -105,7 +130,7 @@ func (r *secretRuntime) requestTransient(ctx context.Context, waits *workSecretW
 		r.mu.Unlock()
 		select {
 		case <-ctx.Done():
-		case <-waits.context.Done():
+		case <-execution.Done():
 		case <-service.Done():
 		case <-timer.C:
 		case <-changed:
@@ -179,14 +204,7 @@ func (r *secretRuntime) receiveTransient(message messages.Message, now time.Time
 	}
 	wait := r.transient[message.CorrelationID]
 	if wait == nil {
-		receipt, ok := r.receipts[message.CorrelationID]
-		if !ok || receipt.message.Type != controllerevents.SecretTransientReceived || response.Error != "" ||
-			receipt.message.CorrelationID != message.ID || !receipt.deliveredAt.Equal(message.CreatedAt) ||
-			agentevents.ValidateTransientSecretResponseRequest(message, receipt.request) != nil || !now.Before(receipt.request.ExpiresAt) {
-			return action.ErrSecretUnavailable
-		}
-		r.notify()
-		return nil
+		return r.acceptRetainedReceipt(message, response, now)
 	}
 	if agentevents.ValidateTransientSecretResponseRequest(message, wait.request) != nil || now.Before(message.CreatedAt) {
 		return errors.New("transient secret delivery does not match its request")
@@ -194,6 +212,25 @@ func (r *secretRuntime) receiveTransient(message messages.Message, now time.Time
 	if !now.Before(wait.request.ExpiresAt) {
 		return context.DeadlineExceeded
 	}
+	return r.applyTransientResponse(wait, message, response)
+}
+
+// acceptRetainedReceipt runs under mu for a redelivery whose wait has finished.
+// It only confirms the delivery matches the receipt still being published.
+func (r *secretRuntime) acceptRetainedReceipt(message messages.Message, response agentevents.TransientSecretResponse, now time.Time) error {
+	receipt, ok := r.receipts[message.CorrelationID]
+	if !ok || receipt.message.Type != controllerevents.SecretTransientReceived || response.Error != "" ||
+		receipt.message.CorrelationID != message.ID || !receipt.deliveredAt.Equal(message.CreatedAt) ||
+		agentevents.ValidateTransientSecretResponseRequest(message, receipt.request) != nil || !now.Before(receipt.request.ExpiresAt) {
+		return action.ErrSecretUnavailable
+	}
+	r.notify()
+	return nil
+}
+
+// applyTransientResponse runs under mu for a validated, unexpired response to
+// an active wait. The caller retains ownership of response.Value and clears it.
+func (r *secretRuntime) applyTransientResponse(wait *transientSecretWait, message messages.Message, response agentevents.TransientSecretResponse) error {
 	if wait.receipt.ID != "" {
 		if response.Error != "" || wait.receipt.CorrelationID != message.ID || !wait.deliveredAt.Equal(message.CreatedAt) || !bytes.Equal(wait.value, response.Value) {
 			return errors.New("conflicting transient secret delivery")

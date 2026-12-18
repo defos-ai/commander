@@ -61,59 +61,24 @@ const DefaultHeartbeatInterval = 30 * time.Second
 var errArtifactPersistence = actionmodel.ErrArtifactPersistence
 
 func NewAgent(config AgentConfig) (*Agent, error) {
-	if config.Type == "" {
-		config.Type = GenericAgentType
-	}
-	if strings.TrimSpace(string(config.Type)) == "" {
-		return nil, errors.New("agent type must not be blank")
-	}
-	if !id.ValidType(string(config.Type)) {
-		return nil, errors.New("agent type must be valid")
-	}
-	if err := agentmodel.ValidateVersion(config.Version); err != nil {
+	if err := normalizeAgentIdentity(&config); err != nil {
 		return nil, err
-	}
-	if config.ID == "" {
-		var err error
-		config.ID, err = id.AgentID(string(config.Type))
-		if err != nil {
-			return nil, err
-		}
-	}
-	idType := strings.TrimSuffix(string(config.Type), "-agent")
-	if kind, ok := id.RuntimeType(config.ID, id.Agent); !ok || kind != idType {
-		return nil, fmt.Errorf("agent ID must match %s-agent-<8 lowercase hex characters>", idType)
 	}
 	server, err := environment.ResolveHostInfo(environment.HostInfo{IPAddress: config.Server.IPAddress, Hostname: config.Server.Hostname})
 	if err != nil {
 		return nil, err
 	}
 	config.Server = ServerInfo{IPAddress: server.IPAddress, Hostname: server.Hostname}
-	heartbeatInterval := DefaultHeartbeatInterval
-	if config.HeartbeatInterval != nil {
-		heartbeatInterval = *config.HeartbeatInterval
-	}
-	if heartbeatInterval < 0 {
-		return nil, errors.New("heartbeat interval must not be negative")
+	heartbeatInterval, err := resolveHeartbeatInterval(config.HeartbeatInterval)
+	if err != nil {
+		return nil, err
 	}
 	config.HeartbeatInterval = nil
 	if err := agentmodel.ValidateDependencies(config.Dependencies); err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool)
-	for _, t := range config.Actions {
-		if t == nil {
-			return nil, errors.New("action must not be nil")
-		}
-		definition := t.Action()
-		name := definition.Name
-		if strings.TrimSpace(name) == "" || seen[name] {
-			return nil, errors.New("action names must be nonblank and unique within an agent")
-		}
-		seen[name] = true
-		if err := definition.ValidateRequiredSecrets(); err != nil {
-			return nil, fmt.Errorf("action %q: %w", name, err)
-		}
+	if err := validateActionDefinitions(config.Actions); err != nil {
+		return nil, err
 	}
 	if len(config.PublicConfig) == 0 {
 		config.PublicConfig = json.RawMessage(`{}`)
@@ -142,6 +107,65 @@ func NewAgent(config AgentConfig) (*Agent, error) {
 	a := &Agent{config: config, heartbeatInterval: heartbeatInterval, stateGate: make(chan struct{}, 1), actionGate: make(chan struct{}, 1), secrets: secretRuntime}
 	a.state.Store(&agentState{status: AgentIdle})
 	return a, nil
+}
+
+// normalizeAgentIdentity defaults the type and ID, then validates the type,
+// version and that the ID belongs to the type.
+func normalizeAgentIdentity(config *AgentConfig) error {
+	if config.Type == "" {
+		config.Type = GenericAgentType
+	}
+	if strings.TrimSpace(string(config.Type)) == "" {
+		return errors.New("agent type must not be blank")
+	}
+	if !id.ValidType(string(config.Type)) {
+		return errors.New("agent type must be valid")
+	}
+	if err := agentmodel.ValidateVersion(config.Version); err != nil {
+		return err
+	}
+	if config.ID == "" {
+		var err error
+		config.ID, err = id.AgentID(string(config.Type))
+		if err != nil {
+			return err
+		}
+	}
+	idType := strings.TrimSuffix(string(config.Type), "-agent")
+	if kind, ok := id.RuntimeType(config.ID, id.Agent); !ok || kind != idType {
+		return fmt.Errorf("agent ID must match %s-agent-<8 lowercase hex characters>", idType)
+	}
+	return nil
+}
+
+func resolveHeartbeatInterval(configured *time.Duration) (time.Duration, error) {
+	heartbeatInterval := DefaultHeartbeatInterval
+	if configured != nil {
+		heartbeatInterval = *configured
+	}
+	if heartbeatInterval < 0 {
+		return 0, errors.New("heartbeat interval must not be negative")
+	}
+	return heartbeatInterval, nil
+}
+
+func validateActionDefinitions(actions []action.Executor) error {
+	seen := make(map[string]bool)
+	for _, t := range actions {
+		if t == nil {
+			return errors.New("action must not be nil")
+		}
+		definition := t.Action()
+		name := definition.Name
+		if strings.TrimSpace(name) == "" || seen[name] {
+			return errors.New("action names must be nonblank and unique within an agent")
+		}
+		seen[name] = true
+		if err := definition.ValidateRequiredSecrets(); err != nil {
+			return fmt.Errorf("action %q: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func (a *Agent) ID() string { return a.config.ID }
@@ -217,20 +241,7 @@ func (a *Agent) discoverActions(ctx context.Context, scope *environment.Discover
 		if discoveryErr = ctx.Err(); discoveryErr != nil {
 			break
 		}
-		status, err := t.Discover(a.secretContext(ctx, t.Action(), nil), a.config.Environment, scope.Clone())
-		if errors.Is(err, action.ErrSecretUnavailable) && a.missingSecrets(t.Action()) {
-			// Missing managed values are an action blocker. Keep serving so the
-			// synchronization request can obtain them and rediscover this action.
-			status, err = action.Unavailable, nil
-		}
-		if err != nil {
-			a.config.Logger.Warn("action discovery failed", "action_name", t.Action().Name, "error_type", fmt.Sprintf("%T", err))
-			discoveryErr = err
-			break
-		}
-		a.config.Logger.Debug("action discovered", "action_name", t.Action().Name, "status", status)
-		if status != action.Ready && status != action.Unavailable {
-			discoveryErr = fmt.Errorf("action %q returned invalid discovery status %q", t.Action().Name, status)
+		if discoveryErr = a.discoverAction(ctx, t, scope); discoveryErr != nil {
 			break
 		}
 	}
@@ -238,6 +249,25 @@ func (a *Agent) discoverActions(ctx context.Context, scope *environment.Discover
 		discoveryErr = ctx.Err()
 	}
 	return discoveryErr
+}
+
+// discoverAction runs one action's discovery and rejects an invalid status.
+func (a *Agent) discoverAction(ctx context.Context, t action.Executor, scope *environment.DiscoveryScope) error {
+	status, err := t.Discover(a.secretContext(ctx, t.Action(), nil), a.config.Environment, scope.Clone())
+	if errors.Is(err, action.ErrSecretUnavailable) && a.missingSecrets(t.Action()) {
+		// Missing managed values are an action blocker. Keep serving so the
+		// synchronization request can obtain them and rediscover this action.
+		status, err = action.Unavailable, nil
+	}
+	if err != nil {
+		a.config.Logger.Warn("action discovery failed", "action_name", t.Action().Name, "error_type", fmt.Sprintf("%T", err))
+		return err
+	}
+	a.config.Logger.Debug("action discovered", "action_name", t.Action().Name, "status", status)
+	if status != action.Ready && status != action.Unavailable {
+		return fmt.Errorf("action %q returned invalid discovery status %q", t.Action().Name, status)
+	}
+	return nil
 }
 
 // Work executes one externally selected action. Serve uses the same execution and

@@ -80,6 +80,17 @@ func (update SharedData) Validate() error {
 	if len(update.Result) == 0 && len(update.Artifacts) == 0 && update.Decision == nil {
 		return errors.New("shared data requires a result, artifact or answered decision")
 	}
+	if err := update.validateProducerData(); err != nil {
+		return err
+	}
+	if update.Decision != nil {
+		return validateSharedDecision(*update.Decision, update.Source)
+	}
+	return nil
+}
+
+// validateProducerData checks the result and artifacts, in that order.
+func (update SharedData) validateProducerData() error {
 	if len(update.Result) != 0 && (len(update.Result) > MaxSharedDataSize || !utf8.Valid(update.Result) || domain.ValidateObject(update.Result) != nil) {
 		return errors.New("shared result must be a bounded UTF-8 JSON object")
 	}
@@ -93,9 +104,6 @@ func (update SharedData) Validate() error {
 			return errors.New("shared data contains duplicate artifact IDs")
 		}
 		seen[artifact.ID] = true
-	}
-	if update.Decision != nil {
-		return validateSharedDecision(*update.Decision, update.Source)
 	}
 	return nil
 }
@@ -144,14 +152,11 @@ func (batch TaskBatchUpdate) validate(parentID string) error {
 }
 
 func validateSharedDecision(question operations.Question, source SharedDataSource) error {
-	if !id.Valid(question.ID) || question.TaskID != source.TaskID || question.Status != operations.QuestionAnswered ||
-		question.AskedAt.IsZero() || !question.FallbackAt.After(question.AskedAt) || question.AnsweredAt == nil ||
-		question.AnsweredAt.Before(question.AskedAt) || question.AnsweredBy.Validate() != nil {
-		return errors.New("shared decision requires its saved task-scoped answer and origin")
+	if err := validateSharedDecisionAnswer(question, source); err != nil {
+		return err
 	}
-	if strings.TrimSpace(question.Text) == "" || !utf8.ValidString(question.Text) ||
-		strings.TrimSpace(question.Answer) == "" || !utf8.ValidString(question.Answer) || len(question.Options) > 4 {
-		return errors.New("shared decision text and answer must contain nonblank UTF-8 text")
+	if err := validateSharedDecisionText(question); err != nil {
+		return err
 	}
 	for _, option := range question.Options {
 		if strings.TrimSpace(option) == "" || !utf8.ValidString(option) {
@@ -166,6 +171,23 @@ func validateSharedDecision(question operations.Question, source SharedDataSourc
 	}
 	if question.AnsweredBy == operations.AnswerModel && question.AnsweredAt.Before(question.FallbackAt) {
 		return errors.New("shared model decision precedes its operator-first deadline")
+	}
+	return nil
+}
+
+func validateSharedDecisionAnswer(question operations.Question, source SharedDataSource) error {
+	if !id.Valid(question.ID) || question.TaskID != source.TaskID || question.Status != operations.QuestionAnswered ||
+		question.AskedAt.IsZero() || !question.FallbackAt.After(question.AskedAt) || question.AnsweredAt == nil ||
+		question.AnsweredAt.Before(question.AskedAt) || question.AnsweredBy.Validate() != nil {
+		return errors.New("shared decision requires its saved task-scoped answer and origin")
+	}
+	return nil
+}
+
+func validateSharedDecisionText(question operations.Question) error {
+	if strings.TrimSpace(question.Text) == "" || !utf8.ValidString(question.Text) ||
+		strings.TrimSpace(question.Answer) == "" || !utf8.ValidString(question.Answer) || len(question.Options) > 4 {
+		return errors.New("shared decision text and answer must contain nonblank UTF-8 text")
 	}
 	return nil
 }

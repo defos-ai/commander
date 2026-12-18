@@ -63,6 +63,13 @@ func (record Controller) Validate() error {
 	default:
 		return errors.New("invalid controller status")
 	}
+	if err := record.validateTimes(); err != nil {
+		return err
+	}
+	return record.validateMetadata()
+}
+
+func (record Controller) validateTimes() error {
 	for _, value := range []time.Time{record.StartedAt, record.LastHeartbeat, record.LeaseExpiresAt} {
 		if value.IsZero() || value.Year() < 1 || value.Year() > 9999 {
 			return errors.New("controller timestamps must be nonzero and within years 1 through 9999")
@@ -74,6 +81,10 @@ func (record Controller) Validate() error {
 	if record.LeaseExpiresAt.Before(record.LastHeartbeat) || record.Status != Stopped && record.LeaseExpiresAt.Equal(record.LastHeartbeat) {
 		return errors.New("controller lease must follow its heartbeat, or equal it when stopped")
 	}
+	return nil
+}
+
+func (record Controller) validateMetadata() error {
 	for _, value := range []string{record.StatusReason, record.Version, record.AgentSelector, record.Server.Hostname, record.Server.OS, record.Server.Arch} {
 		if !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 {
 			return errors.New("controller metadata must contain valid UTF-8 without control characters")

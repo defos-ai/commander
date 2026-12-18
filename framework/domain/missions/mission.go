@@ -70,6 +70,30 @@ func LoadMission(data []byte) (Mission, error) {
 }
 
 func (m Mission) Validate() error {
+	if err := m.validateNameAndObjectives(); err != nil {
+		return err
+	}
+	if m.Policies != nil {
+		if err := m.Policies.Validate(); err != nil {
+			return fmt.Errorf("policies: %w", err)
+		}
+	}
+	if err := m.validateActionReferences(); err != nil {
+		return err
+	}
+	if err := m.validateActionDefinitions(); err != nil {
+		return err
+	}
+	if _, err := resolveSchema(m.InputSchema); err != nil {
+		return fmt.Errorf("input schema: %w", err)
+	}
+	if _, err := resolveSchema(m.OutputSchema); err != nil {
+		return fmt.Errorf("output schema: %w", err)
+	}
+	return nil
+}
+
+func (m Mission) validateNameAndObjectives() error {
 	if strings.TrimSpace(m.Name) == "" {
 		return errors.New("mission name must not be empty")
 	}
@@ -84,11 +108,10 @@ func (m Mission) Validate() error {
 			return errors.New("mission objectives must not contain blank entries")
 		}
 	}
-	if m.Policies != nil {
-		if err := m.Policies.Validate(); err != nil {
-			return fmt.Errorf("policies: %w", err)
-		}
-	}
+	return nil
+}
+
+func (m Mission) validateActionReferences() error {
 	for _, list := range []struct {
 		name    string
 		actions []string
@@ -106,15 +129,6 @@ func (m Mission) Validate() error {
 		if !slices.Contains(m.RequiredActions, action) {
 			return fmt.Errorf("starting action %q is not a required action", action)
 		}
-	}
-	if err := m.validateActionDefinitions(); err != nil {
-		return err
-	}
-	if _, err := resolveSchema(m.InputSchema); err != nil {
-		return fmt.Errorf("input schema: %w", err)
-	}
-	if _, err := resolveSchema(m.OutputSchema); err != nil {
-		return fmt.Errorf("output schema: %w", err)
 	}
 	return nil
 }

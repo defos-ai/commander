@@ -26,6 +26,14 @@ func (c Client) Publish(ctx context.Context, message messages.Message) error {
 	if err := message.Validate(); err != nil {
 		return err
 	}
+	if err := validatePublishedPayload(message); err != nil {
+		return err
+	}
+	return c.Bus.Publish(ctx, messages.AgentEvents(message.AgentID), message)
+}
+
+// validatePublishedPayload decodes the typed payload for the message type.
+func validatePublishedPayload(message messages.Message) error {
 	switch message.Type {
 	case ActionResultAccepted:
 		if !id.Valid(message.CorrelationID) {
@@ -62,5 +70,5 @@ func (c Client) Publish(ctx context.Context, message messages.Message) error {
 	default:
 		return fmt.Errorf("unsupported agent event type %q", message.Type)
 	}
-	return c.Bus.Publish(ctx, messages.AgentEvents(message.AgentID), message)
+	return nil
 }

@@ -45,6 +45,33 @@ func (local *Local) FindExecutable(ctx context.Context, name string, scope *Disc
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\\`) {
 		return "", errors.New("executable name must be a filename")
 	}
+	for _, directory := range local.searchPaths(scope) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if directory == "" {
+			continue
+		}
+		directory, err := local.absoluteDirectory(directory)
+		if err != nil {
+			return "", err
+		}
+		candidate, ok := executableCandidate(directory, name)
+		if !ok {
+			continue
+		}
+		if scope != nil && scope.Paths != nil {
+			if candidate, ok = resolveWithin(directory, candidate); !ok {
+				continue
+			}
+		}
+		return candidate, nil
+	}
+	return "", nil
+}
+
+// searchPaths prefers non-nil scope paths, then configured paths, then PATH.
+func (local *Local) searchPaths(scope *DiscoveryScope) []string {
 	paths := local.SearchPaths
 	if scope != nil && scope.Paths != nil {
 		paths = scope.Paths
@@ -52,49 +79,52 @@ func (local *Local) FindExecutable(ctx context.Context, name string, scope *Disc
 	if paths == nil {
 		paths = filepath.SplitList(os.Getenv("PATH"))
 	}
-	for _, directory := range paths {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		if directory == "" {
-			continue
-		}
-		if !filepath.IsAbs(directory) && local.WorkingDirectory != "" {
-			directory = filepath.Join(local.WorkingDirectory, directory)
-		}
-		directory, err := filepath.Abs(directory)
-		if err != nil {
-			return "", err
-		}
-		candidate := filepath.Join(directory, name)
-		if runtime.GOOS == "windows" {
-			candidate, err = exec.LookPath(candidate)
-			if err != nil {
-				continue
-			}
-		}
-		info, err := os.Stat(candidate)
-		if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0111 == 0) {
-			continue
-		}
-		if scope != nil && scope.Paths != nil {
-			resolved, err := filepath.EvalSymlinks(candidate)
-			if err != nil {
-				continue
-			}
-			root, err := filepath.EvalSymlinks(directory)
-			if err != nil {
-				continue
-			}
-			relative, err := filepath.Rel(root, resolved)
-			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-				continue
-			}
-			candidate = resolved
-		}
-		return candidate, nil
+	return paths
+}
+
+// absoluteDirectory resolves relative search directories against the
+// configured working directory, or the process directory when unset.
+func (local *Local) absoluteDirectory(directory string) (string, error) {
+	if !filepath.IsAbs(directory) && local.WorkingDirectory != "" {
+		directory = filepath.Join(local.WorkingDirectory, directory)
 	}
-	return "", nil
+	return filepath.Abs(directory)
+}
+
+// executableCandidate reports the path of name in directory when it is a
+// regular file that is executable on this platform.
+func executableCandidate(directory, name string) (string, bool) {
+	candidate := filepath.Join(directory, name)
+	if runtime.GOOS == "windows" {
+		var err error
+		candidate, err = exec.LookPath(candidate)
+		if err != nil {
+			return "", false
+		}
+	}
+	info, err := os.Stat(candidate)
+	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0111 == 0) {
+		return "", false
+	}
+	return candidate, true
+}
+
+// resolveWithin resolves candidate's symlinks and reports it only when the
+// result stays inside the resolved directory.
+func resolveWithin(directory, candidate string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", false
+	}
+	root, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return "", false
+	}
+	relative, err := filepath.Rel(root, resolved)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return resolved, true
 }
 
 func (local *Local) Run(ctx context.Context, argv []string) (Result, error) {
