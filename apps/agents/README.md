@@ -73,15 +73,33 @@ Use `FuncConfig.NextActions` or `Result.NextActions` to return action names,
 JSON inputs and optional reasons. Set [mission policies](../../docs/features/missions.md#continuation-policy)
 when follow-up work needs model review or aggregated results.
 
+### Run actions without a controller
+
+For local tests, or a development-only MCP server that lets an LLM client call
+your actions, run them with a `LocalRuntime`. Omitted providers stay unavailable.
+
+```go
+runtime := agent.LocalRuntime{
+	Secrets: mySecrets, // action.SecretProvider, for example read from env
+	Logs:    myLogs,    // optional: questions, checkpoints and shared data too
+}
+err := worker.DiscoverActions(ctx, nil, runtime)
+actions := worker.Describe(runtime).Actions // readiness uses local secrets
+output, err := worker.Work(ctx, agent.ActionCall{ActionName: "scan", Input: input}, runtime)
+```
+
+Actions can read only the secrets they declare. Session actions and follow-up
+scheduling still need Commander. Keep local runners out of production images.
+
 ### Develop an agent in a private repository
 
 The template uses published Commander dependencies. To use an unreleased local
 checkout, add replacements in your own project's `go.mod`:
 
 ```sh
-go mod edit -require=github.com/defos-ai/commander/framework@v0.9.2
+go mod edit -require=github.com/defos-ai/commander/framework@v0.10.0
 go mod edit -replace=github.com/defos-ai/commander/framework=/absolute/path/to/commander/framework
-go mod edit -require=github.com/defos-ai/commander/providers/fs@v0.9.2
+go mod edit -require=github.com/defos-ai/commander/providers/fs@v0.10.0
 go mod edit -replace=github.com/defos-ai/commander/providers/fs=/absolute/path/to/commander/providers/fs
 ```
 
