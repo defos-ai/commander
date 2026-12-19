@@ -52,7 +52,7 @@ type step struct {
 // Validate checks make-release.yml. It is a structural check, not a sandbox
 // for arbitrary workflow code.
 func Validate(data []byte) error {
-	invalid := errors.New("make-release.yml must preserve the single version input defaulting to latest, the version run-name, the branch resolve job, the tag-only prepare job starting with Verify release tag, the release-version source check and prepare dependencies")
+	invalid := errors.New("make-release.yml must preserve the single version input defaulting to next, the version run-name, the branch resolve job, the tag-only prepare job starting with Verify release tag, the release-version source check and prepare dependencies")
 	// Rules short-circuit in this order; keep it when adding checks.
 	value, decoded := decodeWorkflow(data)
 	if !decoded || value.RunName != runName || !hasDispatchInput(value) || !hasReleaseJobs(value.Jobs) ||
@@ -108,7 +108,7 @@ func decodeWorkflow(data []byte) (workflow, bool) {
 	return value, true
 }
 
-// hasDispatchInput requires exactly one input: version, defaulting to latest.
+// hasDispatchInput requires exactly one input: version, defaulting to next.
 func hasDispatchInput(value workflow) bool {
 	dispatch, exists := value.On["workflow_dispatch"]
 	if !exists || len(dispatch.Inputs) != 1 {
@@ -116,7 +116,7 @@ func hasDispatchInput(value workflow) bool {
 	}
 	input, exists := dispatch.Inputs["version"]
 	return exists && input.Type == "string" && input.Required &&
-		input.Default.Kind == yaml.ScalarNode && input.Default.Value == "latest"
+		input.Default.Kind == yaml.ScalarNode && input.Default.Value == "next"
 }
 
 func hasReleaseJobs(jobs map[string]job) bool {

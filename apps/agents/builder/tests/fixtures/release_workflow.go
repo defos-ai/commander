@@ -7,7 +7,7 @@ run-name: Release agent ${{ inputs.version }}
 on:
   workflow_dispatch:
     inputs:
-      version: {type: string, required: true, default: latest}
+      version: {type: string, required: true, default: next}
 jobs:
   resolve:
     if: github.ref_type == 'branch'

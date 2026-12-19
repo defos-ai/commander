@@ -7,9 +7,20 @@
 #       has none), or with the version go.work modules already require of each
 #       other when that is newer. Runs on every push to the default branch.
 #   version-tags.sh resolve VERSION
-#       Print the version Make release publishes: "latest" is the newest
-#       version tag; an existing version is itself; a new version must be
-#       newer than every tag and is tagged on GITHUB_SHA first.
+#       Print the version Make release publishes. "next" is the newest tag plus
+#       one patch (v0.1.0 without tags); a new vMAJOR.MINOR.PATCH must be newer
+#       than every tag. A new version is prepared on GITHUB_SHA, the head of the
+#       default branch: the release commit is created on top of it through the
+#       GitHub API, so it is verified and fails if the branch moved, and the
+#       version tag is created on that commit. "latest" (the newest tag) or an
+#       existing version is released as it is.
+#   version-tags.sh prepare VERSION
+#       Prepare the working tree for VERSION without committing:
+#       docs/releases/next.md becomes note-VERSION.md with every vNEXT replaced,
+#       docs/releases/README.md gets "- [VERSION](note-VERSION.md)" below its
+#       "<!-- release notes -->" line, requirements on the repository's own Go
+#       modules become VERSION, and .github/scripts/prepare-release.sh VERSION
+#       runs when it exists.
 #
 # Only the root vMAJOR.MINOR.PATCH tag is created here, and tags are never
 # moved. Module, package and component tags (<directory>/vMAJOR.MINOR.PATCH)
@@ -84,7 +95,7 @@ next_patch() {
 push_tag() {
     local commit=${GITHUB_SHA:?} latest
     git fetch --quiet --force --tags origin
-    if git tag --points-at "$commit" | grep -Eq "$pattern"; then
+    if grep -Eq "$pattern" <<< "$(git tag --points-at "$commit")"; then
         echo "$commit already has a version tag." >&2
         return
     fi
@@ -111,26 +122,126 @@ push_tag() {
     echo "$next"
 }
 
+notes=docs/releases
+
+# Module paths of every go.mod in the repository: its own modules.
+own_modules() {
+    local file
+    for file in $(git ls-files 'go.mod' '**/go.mod'); do
+        awk '$1 == "module" { print $2; exit }' "$file"
+    done
+}
+
+prepare() {
+    local version=$1
+    local next=$notes/next.md note=$notes/note-$version.md index=$notes/README.md
+    [[ -f "$next" ]] || fail "write $next with the release notes, using vNEXT for the version, before releasing"
+    grep -q '[^[:space:]]' "$next" || fail "$next is empty"
+    [[ ! -e "$note" ]] || fail "$note already exists"
+    sed "s/vNEXT/$version/g" "$next" > "$note"
+    rm "$next"
+    if [[ -f "$index" ]] && grep -qx '<!-- release notes -->' "$index"; then
+        awk -v entry="- [$version](note-$version.md)" '{ print } $0 == "<!-- release notes -->" { print entry }' \
+            "$index" > "$index.tmp"
+        mv "$index.tmp" "$index"
+    fi
+
+    local module file escaped
+    while IFS= read -r module; do
+        [[ -n "$module" ]] || continue
+        escaped=$(sed 's/[.[\*^$/]/\\&/g' <<< "$module")
+        for file in $(git ls-files 'go.mod' '**/go.mod' 'go.work' '**/go.work'); do
+            sed -i -E "s/^([[:space:]]*((require|replace)[[:space:]]+)?)${escaped}[[:space:]]+v[^[:space:]]+/\1$escaped $version/" "$file"
+        done
+    done < <(own_modules)
+
+    if [[ -f .github/scripts/prepare-release.sh ]]; then
+        bash .github/scripts/prepare-release.sh "$version" || fail ".github/scripts/prepare-release.sh failed"
+    fi
+}
+
+# Commit the prepared tree on top of GITHUB_SHA and tag it. GitHub creates the
+# commit (verified) and refuses it if the branch no longer points at
+# GITHUB_SHA. VERSION_TAGS_GIT_COMMIT=1 commits and pushes with git instead,
+# for tests.
+release_commit() {
+    local version=$1 base=${GITHUB_SHA:?} branch=${GITHUB_REF_NAME:-main} commit
+    [[ "$(git rev-parse HEAD)" == "$base" ]] || fail "the checkout is not GITHUB_SHA"
+    git add -A
+    if [[ "${VERSION_TAGS_GIT_COMMIT:-}" == 1 ]]; then
+        git commit -q -m "Release $version"
+        git push -q origin "HEAD:refs/heads/$branch" || fail "$branch moved; run Make release again"
+        create_tags "$version" "$(git rev-parse HEAD)"
+        return
+    fi
+    local repository=${GITHUB_REPOSITORY:?} payload status path
+    payload=$(mktemp)
+    {
+        echo '{"additions":['
+        local first=1
+        while IFS=$'\t' read -r status path; do
+            [[ "$status" == D ]] && continue
+            [[ $first == 1 ]] || echo ','
+            first=0
+            jq -n --arg path "$path" --arg contents "$(base64 -w0 < "$path")" '{path: $path, contents: $contents}'
+        done < <(git diff --cached --no-renames --name-status)
+        echo '],"deletions":['
+        first=1
+        while IFS=$'\t' read -r status path; do
+            [[ "$status" == D ]] || continue
+            [[ $first == 1 ]] || echo ','
+            first=0
+            jq -n --arg path "$path" '{path: $path}'
+        done < <(git diff --cached --no-renames --name-status)
+        echo ']}'
+    } | jq --arg repository "$repository" --arg branch "$branch" --arg base "$base" --arg headline "Release $version" '{
+        query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+        variables: {input: {
+            branch: {repositoryNameWithOwner: $repository, branchName: $branch},
+            expectedHeadOid: $base,
+            message: {headline: $headline},
+            fileChanges: .
+        }}
+    }' > "$payload"
+    commit=$(gh api graphql --input "$payload" --jq '.data.createCommitOnBranch.commit.oid') ||
+        fail "could not commit the release to $branch; if it moved, run Make release again"
+    rm -f "$payload"
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "GitHub returned no release commit"
+    gh api "repos/$repository/git/refs" -f "ref=refs/tags/$version" -f "sha=$commit" > /dev/null ||
+        fail "could not tag $commit as $version"
+    echo "Release commit $commit tagged $version." >&2
+}
+
 resolve() {
-    local requested=$1 latest
+    local requested=$1 latest version
     git fetch --quiet --force --tags origin
     latest=$(latest_version)
-    if [[ "$requested" == latest ]]; then
+    case $requested in
+    latest)
         [[ -n "$latest" ]] || fail 'no version tag exists yet; enter a version'
         echo "$latest"
         return
-    fi
-    [[ "$requested" =~ $pattern && "$requested" != v0.0.0 ]] ||
-        fail "version must be latest or vMAJOR.MINOR.PATCH: $requested"
-    if git rev-parse -q --verify "refs/tags/$requested" > /dev/null; then
-        echo "$requested"
-        return
-    fi
-    if [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$requested" | sort -V | tail -1)" != "$requested" ]]; then
-        fail "$requested is older than $latest and has no tag"
-    fi
-    create_tags "$requested" "${GITHUB_SHA:?}"
-    echo "$requested"
+        ;;
+    next)
+        if [[ -n "$latest" ]]; then version=$(next_patch "$latest"); else version=v0.1.0; fi
+        ;;
+    *)
+        [[ "$requested" =~ $pattern && "$requested" != v0.0.0 ]] ||
+            fail "version must be next, latest or vMAJOR.MINOR.PATCH: $requested"
+        if git rev-parse -q --verify "refs/tags/$requested" > /dev/null; then
+            echo "$requested"
+            return
+        fi
+        if [[ -n "$latest" ]] && ! newer "$requested" "$latest"; then
+            fail "$requested is older than $latest and has no tag"
+        fi
+        version=$requested
+        ;;
+    esac
+    git rev-parse -q --verify "refs/tags/$version" > /dev/null && fail "$version is already tagged"
+    prepare "$version"
+    release_commit "$version"
+    echo "$version"
 }
 
 case ${1:-} in
@@ -139,8 +250,12 @@ push)
     push_tag
     ;;
 resolve)
-    [[ $# -eq 2 ]] || fail 'usage: version-tags.sh resolve latest|vMAJOR.MINOR.PATCH'
+    [[ $# -eq 2 ]] || fail 'usage: version-tags.sh resolve next|latest|vMAJOR.MINOR.PATCH'
     resolve "$2"
     ;;
-*) fail 'usage: version-tags.sh push | resolve latest|vMAJOR.MINOR.PATCH' ;;
+prepare)
+    [[ $# -eq 2 && "$2" =~ $pattern ]] || fail 'usage: version-tags.sh prepare vMAJOR.MINOR.PATCH'
+    prepare "$2"
+    ;;
+*) fail 'usage: version-tags.sh push | resolve next|latest|vMAJOR.MINOR.PATCH | prepare vMAJOR.MINOR.PATCH' ;;
 esac

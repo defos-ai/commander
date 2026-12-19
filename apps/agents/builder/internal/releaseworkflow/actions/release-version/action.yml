@@ -2,18 +2,19 @@ name: Release version checks
 description: >-
   Block a release whose version disagrees with its tag. source checks the
   checked-out source and tags; assets checks built executables and agent.yaml;
-  image checks image version labels. See release-version.sh for each rule.
+  license checks that executables print the repository LICENSE; image checks
+  image version labels. See release-version.sh for each rule.
 inputs:
   command:
-    description: source, assets or image
+    description: source, assets, license or image
     required: true
   version:
     description: The release version, vMAJOR.MINOR.PATCH.
     required: true
   arguments:
     description: >-
-      source: extra package tags separated by spaces; assets: the asset
-      directory; image: the image reference.
+      source: extra package tags separated by spaces; assets and license: the
+      asset directory; image: the image reference.
     required: false
     default: ''
   token:

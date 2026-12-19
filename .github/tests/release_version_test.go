@@ -45,8 +45,8 @@ func TestCIReleaseRunsOnVersionTag(t *testing.T) {
 	readCIYAML(t, "..", "workflows/make-release.yml", &release)
 	inputs := release.On["workflow_dispatch"].Inputs
 	version, exists := inputs["version"]
-	if len(release.On) != 1 || len(inputs) != 1 || !exists || version.Type != "string" || !version.Required || version.Default == nil || *version.Default != "latest" {
-		t.Fatal("Make release must have exactly one required string input, version, defaulting to latest")
+	if len(release.On) != 1 || len(inputs) != 1 || !exists || version.Type != "string" || !version.Required || version.Default == nil || *version.Default != "next" {
+		t.Fatal("Make release must have exactly one required string input, version, defaulting to next")
 	}
 	resolve, prepare := release.Jobs["resolve"], release.Jobs["prepare"]
 	if resolve.If != "github.ref_type == 'branch'" || !runsAction(resolve.Steps, "version-tags", "resolve") {

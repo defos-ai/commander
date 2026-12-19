@@ -8,7 +8,7 @@ therefore only get released versions.
 
 ## Release notes
 
-- [v0.11.0](note-v0.11.0.md)
+<!-- release notes -->
 - [v0.10.0](note-v0.10.0.md)
 - [v0.9.2](note-v0.9.2.md)
 - [v0.9.1](note-v0.9.1.md)
@@ -28,40 +28,40 @@ therefore only get released versions.
 
 ## Prepare and validate
 
-A release is blocked unless its tagged commit already carries the release note
-and bumped modules, so prepare them in the commit that will get the tag:
+A release is blocked unless its tagged commit carries the release note and
+bumped modules. Make release prepares that commit; you only write the notes:
 
-1. Choose the version: the next patch after the newest tag, or a new minor or
-   major version.
-2. Set every internal Commander requirement in each `go.mod`, including
-   indirect dependencies, and the matching local mappings in `go.work` to it.
-3. Add `docs/releases/note-<version>.md` with `## Commander <version>`,
-   `## Commander builder agent <version>` and `## Commander spawner agent <version>`
-   sections. Include upgrade requirements for saved state and external agents;
-   each section becomes that package's release description. Link the file from
-   the [version index](#release-notes).
-4. Do not write the version anywhere else; docs use `vX.Y.Z` placeholders.
-5. Run **Release readiness tests** in GitHub Actions with that version for
-   validation without publication, or the local module check with `vX.Y.Z`
-   replaced:
+1. Write `docs/releases/next.md` with `## Commander vNEXT`,
+   `## Commander builder agent vNEXT` and `## Commander spawner agent vNEXT`
+   sections, using the literal `vNEXT` wherever the version goes. Include
+   upgrade requirements for saved state and external agents; each section
+   becomes that package's release description.
+2. Do not write a version number anywhere; docs use `vX.Y.Z` placeholders.
+3. Merge it to `main`. To preview the release commit locally, run the command
+   below, then run the local module check with `vX.Y.Z` replaced, and discard
+   the changes:
 
 ```sh
+bash .github/actions/version-tags/version-tags.sh prepare vX.Y.Z
 RELEASE_VERSION=vX.Y.Z go test -count=1 -failfast -timeout=10m -v ./.github/tests/release_test.go
 ```
 
 The local check does not replace the full CI pipeline. Review the
 [Release readiness tests](../../.github/workflows/test-release.yml) for the required suites.
 
-Merge that commit to `main`. For a patch version, its push gets the version tag.
-
 ## Publish
 
 1. Open **Actions → Make release** on `main`.
-2. Keep `latest` to release the newest tag, or enter a new minor or major
-   version: Make release tags `main` with it first. An existing older tag
-   re-runs that release.
-3. Select **Run workflow**. It starts a second **Make release** run on the
-   version tag; that run validates, builds and publishes.
+2. Keep `next`, the newest tag plus one patch, or enter a new
+   `vMAJOR.MINOR.PATCH` for a minor or major release. `latest` or an existing
+   tag re-runs a release already tagged.
+3. Select **Run workflow**. For a new version, it turns `next.md` into
+   `note-<version>.md` with `vNEXT` replaced, links it from the
+   [version index](#release-notes), sets every internal Commander requirement in
+   each `go.mod` to the version, and has GitHub commit that as a verified commit
+   on top of the `main` commit the run started from (refused if `main` moved
+   meanwhile). It tags that commit and starts a second **Make release** run on
+   the tag; that run validates, builds and publishes.
 4. Wait for validation, native builds, images and release assets to complete.
 5. Confirm the root release is **Latest** and the expected images have `stable` tags.
 
@@ -69,7 +69,7 @@ The tag run fails before building when `docs/releases/note-<version>.md` is
 missing, a `go.mod` requires another Commander version, a module tag already
 points at another commit, a workflow input defaults to a version, or the version is
 written outside `docs/releases/`, `go.mod`, `go.sum` and `go.work`. Fix it in a
-new commit and release that commit's version; tags never move.
+new commit and release a new version; tags never move.
 
 [Bump version](../../.github/workflows/bump-version.yml) and Make release use the
 [version-tags](../../.github/actions/version-tags) and

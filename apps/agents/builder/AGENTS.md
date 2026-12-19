@@ -77,7 +77,7 @@ Read the [agent guide](../AGENTS.md) and [root guide](../../../AGENTS.md) first.
   or workspace affinity. Preserve the approved commit and generated agent type.
   Validate the known template workflow before dispatch through
   [releaseworkflow](internal/releaseworkflow/contract.go): exactly one `version`
-  input defaulting to `latest`, run name `Release agent <version>`, a
+  input defaulting to `next`, run name `Release agent <version>`, a
   branch-only `resolve` job, a tag-only `prepare` job starting with
   `Verify release tag` and running the local release-version
   source check, and every other job behind `prepare`. Generated sources must

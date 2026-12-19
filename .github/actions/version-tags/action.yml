@@ -1,16 +1,21 @@
 name: Version tags
 description: >-
   Tag a pushed commit with the next patch version, or resolve the version Make
-  release publishes. Run after actions/checkout with fetch-depth 0 and push
+  release publishes, preparing, committing and tagging a new one. Run after
+  actions/checkout of the default branch with fetch-depth 0 and push
   credentials (contents: write).
 inputs:
   command:
     description: push or resolve
     required: true
   version:
-    description: For resolve, latest or vMAJOR.MINOR.PATCH.
+    description: For resolve, next, latest or vMAJOR.MINOR.PATCH.
     required: false
     default: ''
+  token:
+    description: Token that creates the release commit and tag (resolve).
+    required: false
+    default: ${{ github.token }}
 outputs:
   version:
     description: The created (push) or resolved (resolve) version; empty when push tagged nothing.
@@ -23,6 +28,7 @@ runs:
       env:
         COMMAND: ${{ inputs.command }}
         REQUESTED: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.token }}
       run: |
         case "$COMMAND" in
           push) version=$(bash "$GITHUB_ACTION_PATH/version-tags.sh" push) ;;

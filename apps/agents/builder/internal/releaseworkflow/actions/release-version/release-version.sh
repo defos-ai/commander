@@ -16,6 +16,9 @@
 #   release-version.sh assets VERSION DIR
 #       agent.yaml in DIR declares VERSION, every executable embeds it, and the
 #       linux/amd64 executable prints exactly VERSION for --version.
+#   release-version.sh license VERSION DIR
+#       Every linux/amd64 executable in DIR prints the repository's LICENSE
+#       byte for byte for --license.
 #   release-version.sh image VERSION IMAGE_REFERENCE
 #       Every platform of the image carries the org.opencontainers.image.version
 #       label VERSION.
@@ -27,7 +30,7 @@ fail() {
 }
 
 usage() {
-    echo 'usage: release-version.sh source VERSION [PACKAGE_TAG...] | assets VERSION DIR | image VERSION IMAGE_REFERENCE' >&2
+    echo 'usage: release-version.sh source VERSION [PACKAGE_TAG...] | assets VERSION DIR | license VERSION DIR | image VERSION IMAGE_REFERENCE' >&2
     exit 2
 }
 
@@ -147,7 +150,7 @@ check_assets() {
 
     local file native='' count=0
     for file in "$dir"/*; do
-        if [[ ! -f "$file" ]] || ! go version "$file" 2> /dev/null | grep -q ': go[0-9]'; then
+        if [[ ! -f "$file" ]] || ! grep -q ': go[0-9]' <<< "$(go version "$file" 2> /dev/null)"; then
             continue
         fi
         count=$((count + 1))
@@ -171,9 +174,28 @@ check_image() {
     [[ "$labels" == "[\"$version\"]" ]] || fail "$reference has version labels $labels, not $version"
 }
 
+check_license() {
+    [[ $# -eq 1 ]] || usage
+    local dir=$1 file printed count=0
+    test -d "$dir" || fail "missing asset directory $dir"
+    test -f LICENSE || fail "missing LICENSE in the repository root"
+    printed=$(mktemp)
+    for file in "$dir"/*linux_amd64 "$dir"/*linux-amd64; do
+        if [[ ! -f "$file" ]] || ! grep -q ': go[0-9]' <<< "$(go version "$file" 2> /dev/null)"; then
+            continue
+        fi
+        count=$((count + 1))
+        "$file" --license > "$printed" || fail "$file --license failed"
+        cmp -s LICENSE "$printed" || fail "$file --license does not print LICENSE"
+    done
+    rm -f "$printed"
+    [[ $count -gt 0 ]] || fail "no linux/amd64 executables in $dir"
+}
+
 case $command in
 source) check_source "$@" ;;
 assets) check_assets "$@" ;;
+license) check_license "$@" ;;
 image) check_image "$@" ;;
 *) usage ;;
 esac

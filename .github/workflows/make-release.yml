@@ -5,10 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to release. latest is the newest version tag; a new vMAJOR.MINOR.PATCH tags the default branch first.
+        description: Version to release. next is the newest tag plus one patch; a new vMAJOR.MINOR.PATCH is a minor or major release. A new version is prepared from docs/releases/next.md, committed and tagged on the default branch. latest reruns the newest tag.
         type: string
         required: true
-        default: latest
+        default: next
 
 permissions:
   contents: read

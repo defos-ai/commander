@@ -121,9 +121,10 @@ Existing unstamped binaries remain unreported. See the
 
 The version tag is the release's only version source. The example agent's
 `bump-version.yml` tags every push to `main` with the next patch, and its
-**Make release** has one `version` input defaulting to `latest`: run from `main`,
-it resolves (and for a new minor or major version, creates) the tag and starts
-the release on that tag. The tag run is blocked without
+**Make release** has one `version` input defaulting to `next`, the newest tag
+plus one patch: run from `main`, it turns `docs/releases/next.md` into the
+version's note, commits and tags that on top of `main` and starts the release on
+the tag. The tag run is blocked without
 `docs/releases/note-<version>.md`, and the built binaries, `agent.yaml` and
 image label must carry the version. Both use the release
 actions in the agent's `.github/actions`, which Builder requires to be unmodified; Builder's

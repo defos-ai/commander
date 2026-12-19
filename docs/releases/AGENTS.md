@@ -1,20 +1,24 @@
 # Working on release documentation
 
 Inherit the [repository guide](../../AGENTS.md). [README.md](README.md) owns the
-release instructions and version index; `note-vX.Y.Z.md` files own versioned notes.
+release instructions and version index; `next.md` holds the unreleased notes
+and `note-vX.Y.Z.md` files own versioned notes.
 
-- Preserve historical notes when adding a version, and link its file from the index.
-- Current releases require exact `## Commander <version>`,
-  `## Commander builder agent <version>` and `## Commander spawner agent <version>`
-  headings. Keep package notes self-contained; the publication workflow extracts
-  those sections through [release-notes.sh](../../.github/scripts/release-notes.sh).
+- Write new notes only in `next.md`, using the literal `vNEXT` for the version;
+  Make release renames it to the version's note and links it from the index.
+  Preserve historical notes.
+- Current releases require exact `## Commander vNEXT`,
+  `## Commander builder agent vNEXT` and `## Commander spawner agent vNEXT`
+  headings in `next.md`. Keep package notes self-contained; the publication
+  workflow extracts those sections through [release-notes.sh](../../.github/scripts/release-notes.sh).
 - Use absolute links in note bodies because they are also GitHub release
   descriptions. Keep README links relative to this directory.
 - [Release readiness](../../.github/tests/release_test.go) validates the matching
   version file before publication. Never substitute the README index for that file.
 - The version tag is the only source of a release version. Every push to `main`
   gets the next patch tag; Make release has one `version` input defaulting to
-  `latest` and publishes only from its run on the version tag. Its `prepare` job
+  `next`, prepares and tags a new version on top of `main`, and publishes only
+  from its run on the version tag. Its `prepare` job
   blocks the release without the note, with any internal `go.mod` requirement
   on another version, or with a module tag on another commit; it publishes the module tags. Only this
   directory, `go.mod`/`go.sum` and `go.work(.sum)` may name the version; keep
