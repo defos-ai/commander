@@ -9,6 +9,7 @@ therefore only get released versions.
 ## Release notes
 
 <!-- release notes -->
+- [v0.11.6](note-v0.11.6.md)
 - [v0.10.0](note-v0.10.0.md)
 - [v0.9.2](note-v0.9.2.md)
 - [v0.9.1](note-v0.9.1.md)

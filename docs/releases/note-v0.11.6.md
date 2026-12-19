@@ -1,6 +1,6 @@
-# Release notes vNEXT
+# Release notes v0.11.6
 
-## Commander vNEXT
+## Commander v0.11.6
 
 Group agents with tags, stop several agents in one request, get accurate
 descriptions of the validation runners, and release from version tags.
@@ -28,7 +28,7 @@ descriptions of the validation runners, and release from version tags.
 - Every push to `main` now gets the next patch tag. **Make release** has one
   optional `version` input: leave it empty for the newest tag plus one patch,
   enter a new minor or major version, or an existing tag to rerun it. A new
-  version is prepared from `docs/releases/next.md`, whose `vNEXT` placeholders
+  version is prepared from `docs/releases/next.md`, whose `v0.11.6` placeholders
   become the version: it adds the release note and index entry, sets the
   internal `go.mod` requirements, commits and tags `main`, and starts the
   release on that tag. The tag run blocks the release without its note, with a
@@ -44,10 +44,10 @@ tags. The official source list already uses tags, so `get_agent_sources` fails
 in v0.10.0 and earlier until you upgrade. Patch tags on `main` are not
 releases; pin released versions only.
 
-[Stop an instance or group](https://github.com/defos-ai/commander/blob/vNEXT/docs/features/agents.md#stop-an-instance-or-group) ·
-[Full changelog](https://github.com/defos-ai/commander/compare/v0.10.0...vNEXT)
+[Stop an instance or group](https://github.com/defos-ai/commander/blob/v0.11.6/docs/features/agents.md#stop-an-instance-or-group) ·
+[Full changelog](https://github.com/defos-ai/commander/compare/v0.10.0...v0.11.6)
 
-## Commander builder agent vNEXT
+## Commander builder agent v0.11.6
 
 - `release-agent` creates the version tag on the approved commit, or accepts
   an existing tag already there, and runs `make-release.yml` on that tag. A tag
@@ -59,21 +59,21 @@ releases; pin released versions only.
   and the `version-tags` and `release-version` actions in `.github/actions`
   unmodified. Builder rejects a release whose sources differ, and its release
   fails without the matching `docs/releases/note-<version>.md`.
-- Align Commander module requirements with vNEXT. Existing workspace data and
+- Align Commander module requirements with v0.11.6. Existing workspace data and
   managed credentials are kept.
 
-Package: `github.com/defos-ai/commander/apps/agents/builder@vNEXT`
+Package: `github.com/defos-ai/commander/apps/agents/builder@v0.11.6`
 
-[Usage and configuration](https://github.com/defos-ai/commander/blob/apps/agents/builder/vNEXT/apps/agents/builder/README.md)
+[Usage and configuration](https://github.com/defos-ai/commander/blob/apps/agents/builder/v0.11.6/apps/agents/builder/README.md)
 
-## Commander spawner agent vNEXT
+## Commander spawner agent v0.11.6
 
 - `spawn-agent` accepts a `tag` instead of a `package`. It reads the source list
   once and proposes one launch for each tagged entry, with `count` applying to
   each, for example `{"tag":"validation","count":1}`.
-- Align Commander module requirements with vNEXT. Existing installation
+- Align Commander module requirements with v0.11.6. Existing installation
   records and child-lifecycle handling are unchanged.
 
-Package: `github.com/defos-ai/commander/apps/agents/spawner@vNEXT`
+Package: `github.com/defos-ai/commander/apps/agents/spawner@v0.11.6`
 
-[Usage and configuration](https://github.com/defos-ai/commander/blob/apps/agents/spawner/vNEXT/apps/agents/spawner/README.md)
+[Usage and configuration](https://github.com/defos-ai/commander/blob/apps/agents/spawner/v0.11.6/apps/agents/spawner/README.md)
