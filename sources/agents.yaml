@@ -37,17 +37,17 @@ agents:
     visibility: private
     tags: [validation, cybersecurity]
   nuclei-check:
-    description: Runs an inspected Nuclei check in a fresh sandbox restricted to an operator-managed egress network and reports its verdict.
+    description: Runs an inspected Nuclei check against an admitted target and reports its verdict. Checks run as processes inside this runner, without a sandbox.
     source: github.com/defos-ai/validation-agents/nuclei-check-agent@stable
     visibility: private
     tags: [validation, cybersecurity]
   metasploit-check:
-    description: Runs an inspected Metasploit check in a fresh sandbox restricted to an operator-managed egress network and reports its verdict.
+    description: Runs an inspected Metasploit check against an admitted target and reports its verdict. Runs only the module's check method, never exploitation. Checks run as processes inside this runner, without a sandbox.
     source: github.com/defos-ai/validation-agents/metasploit-check-agent@stable
     visibility: private
     tags: [validation, cybersecurity]
   python-check:
-    description: Runs an inspected Python check in a fresh sandbox restricted to an operator-managed egress network, without host or control-plane credentials, and reports its verdict.
+    description: Runs an inspected Python check against an admitted target and reports its verdict. Runs only inspected references, never inline code. Checks run as processes inside this runner, without a sandbox.
     source: github.com/defos-ai/validation-agents/python-check-agent@stable
     visibility: private
     tags: [validation, cybersecurity]

@@ -287,8 +287,9 @@ func (a *Agent) discoverAction(ctx context.Context, t action.Executor, scope *en
 }
 
 // Work executes one externally selected action without a controller. Serve uses
-// the same execution and artifact path, adding the command ID to artifact
-// ownership and replies. An optional runtime supplies the controller services
+// the same execution and artifact path. Each call gets a fresh command ID, as a
+// controller dispatch would, so the action, its artifacts and the runtime see
+// one execution identity. An optional runtime supplies the controller services
 // the action may use; without one they are unavailable. Work is refused while
 // the agent serves.
 func (a *Agent) Work(ctx context.Context, call ActionCall, runtime ...Runtime) (ActionOutput, error) {
@@ -299,7 +300,7 @@ func (a *Agent) Work(ctx context.Context, call ActionCall, runtime ...Runtime) (
 	if len(runtime) == 1 {
 		local = runtime[0]
 	}
-	return a.work(ctx, call, "", local, false, nil)
+	return a.work(ctx, call, id.MessageID(), local, false, nil)
 }
 
 func (a *Agent) work(ctx context.Context, call ActionCall, commandID string, runtime Runtime, fromServer bool, announce func(context.Context, AgentSnapshot) error) (output ActionOutput, workErr error) {
@@ -407,7 +408,7 @@ func (a *Agent) runAction(ctx, executionContext context.Context, run actionRun) 
 	closeLocal := func() {}
 	if !run.fromServer {
 		var err error
-		execution := action.Execution{OperationID: call.OperationID, TaskID: call.TaskID}
+		execution := action.Execution{CommandID: run.commandID, OperationID: call.OperationID, TaskID: call.TaskID}
 		if local, closeLocal, err = bindLocal(executionContext, run.runtime, execution, run.executor.Action()); err != nil {
 			return ActionOutput{}, err
 		}

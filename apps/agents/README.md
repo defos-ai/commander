@@ -88,7 +88,9 @@ actions := worker.Describe(runtime).Actions // readiness uses local secrets
 output, err := worker.Work(ctx, agent.ActionCall{ActionName: "scan", Input: input}, runtime)
 ```
 
-Actions can read only the secrets they declare. Session actions and follow-up
+Each `Work` call gets a fresh command ID, which actions and providers read with
+`action.ExecutionFromContext`; key checkpoints and logs by it. Actions can read
+only the secrets they declare. Session actions and follow-up
 scheduling still need Commander. Keep local runners out of production images.
 
 ### Develop an agent in a private repository

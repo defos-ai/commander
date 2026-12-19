@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -23,27 +25,60 @@ func (s MapSecrets) Secret(name string) ([]byte, error) {
 	return []byte(value), nil
 }
 
+// MemoryCheckpoints keys values by the execution's command ID, as a controller
+// scopes checkpoints to one command.
 type MemoryCheckpoints struct {
 	mu     sync.Mutex
-	values map[string]json.RawMessage
+	values map[checkpointKey]json.RawMessage
 }
+
+type checkpointKey struct{ commandID, name string }
 
 func NewMemoryCheckpoints() *MemoryCheckpoints {
-	return &MemoryCheckpoints{values: make(map[string]json.RawMessage)}
+	return &MemoryCheckpoints{values: make(map[checkpointKey]json.RawMessage)}
 }
 
-func (c *MemoryCheckpoints) LoadCheckpoint(_ context.Context, key string) (json.RawMessage, bool, error) {
+func (c *MemoryCheckpoints) LoadCheckpoint(ctx context.Context, name string) (json.RawMessage, bool, error) {
+	key, err := executionKey(ctx, name)
+	if err != nil {
+		return nil, false, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	value, ok := c.values[key]
 	return bytes.Clone(value), ok, nil
 }
 
-func (c *MemoryCheckpoints) SaveCheckpoint(_ context.Context, key string, value json.RawMessage) error {
+func (c *MemoryCheckpoints) SaveCheckpoint(ctx context.Context, name string, value json.RawMessage) error {
+	key, err := executionKey(ctx, name)
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.values[key] = bytes.Clone(value)
 	return nil
+}
+
+// CommandIDs returns the distinct command IDs that saved checkpoints.
+func (c *MemoryCheckpoints) CommandIDs() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var ids []string
+	for key := range c.values {
+		if !slices.Contains(ids, key.commandID) {
+			ids = append(ids, key.commandID)
+		}
+	}
+	return ids
+}
+
+func executionKey(ctx context.Context, name string) (checkpointKey, error) {
+	execution, ok := action.ExecutionFromContext(ctx)
+	if !ok || execution.CommandID == "" {
+		return checkpointKey{}, errors.New("checkpoint outside an identified execution")
+	}
+	return checkpointKey{commandID: execution.CommandID, name: name}, nil
 }
 
 // ClosingRuntime records each binding and how many bound executions closed.

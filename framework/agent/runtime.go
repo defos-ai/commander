@@ -14,6 +14,7 @@ import (
 )
 
 // Runtime supplies controller services to one action execution started by Work.
+// Bind receives that execution's fresh command ID.
 // Serve uses its own bus runtime; callers cannot impersonate the controller.
 type Runtime interface {
 	Bind(ctx context.Context, execution action.Execution, definition actionmodel.Action) (Services, error)
@@ -38,6 +39,9 @@ type Services struct {
 
 // LocalRuntime supplies fixed providers to every execution, for development and
 // tests without a controller. The zero value leaves every capability unavailable.
+// The providers are shared across Work calls; key per-execution state, such as
+// checkpoints and logs, by action.ExecutionFromContext(ctx).CommandID, which
+// is fresh for each call.
 type LocalRuntime struct {
 	Secrets     action.SecretProvider
 	Questions   action.QuestionProvider

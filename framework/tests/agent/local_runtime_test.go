@@ -69,6 +69,52 @@ func TestLocalRuntimeSuppliesControllerServicesToWork(t *testing.T) {
 	}
 }
 
+func TestLocalWorkGivesEachCallItsOwnCommandID(t *testing.T) {
+	logs := fakes.NewLogProvider(nil)
+	checkpoints := fakes.NewMemoryCheckpoints()
+	runtime := &fakes.ClosingRuntime{LocalRuntime: agent.LocalRuntime{Logs: logs, Checkpoints: checkpoints}}
+	var seen []string
+	var resumed []bool
+	worker := fixtures.LocalAgent(t, nil, func(ctx context.Context) error {
+		execution, _ := action.ExecutionFromContext(ctx)
+		seen = append(seen, execution.CommandID)
+		_, found, err := action.LoadCheckpoint(ctx, "progress")
+		if err != nil {
+			return err
+		}
+		resumed = append(resumed, found)
+		if err := action.SaveCheckpoint(ctx, "progress", json.RawMessage(`{"step":1}`)); err != nil {
+			return err
+		}
+		return action.Log(ctx, "checked")
+	})
+
+	for range 2 {
+		if _, err := worker.Work(t.Context(), agent.ActionCall{ActionName: fixtures.LocalActionName}, runtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if len(seen) != 2 || !id.Valid(seen[0]) || !id.Valid(seen[1]) || seen[0] == seen[1] {
+		t.Fatalf("command IDs = %q, want two distinct IDs", seen)
+	}
+	if len(runtime.Bound) != 2 || runtime.Bound[0].CommandID != seen[0] || runtime.Bound[1].CommandID != seen[1] {
+		t.Fatalf("runtime bound %+v for command IDs %q", runtime.Bound, seen)
+	}
+	if resumed[0] || resumed[1] || len(checkpoints.CommandIDs()) != 2 {
+		t.Fatalf("checkpoints shared across calls: resumed=%v keys=%q", resumed, checkpoints.CommandIDs())
+	}
+	calls := logs.Calls()
+	for i, call := range calls {
+		if execution, _ := action.ExecutionFromContext(call.Context); execution.CommandID != seen[i] {
+			t.Fatalf("log %d command ID = %q, want %q", i, execution.CommandID, seen[i])
+		}
+	}
+	if len(calls) != 2 {
+		t.Fatalf("local logs = %+v", calls)
+	}
+}
+
 func TestLocalSecretsAreLimitedToDeclaredNames(t *testing.T) {
 	secrets := fakes.MapSecrets{"TOKEN": "local-token", "OTHER": "undeclared"}
 	var token string

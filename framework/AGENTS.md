@@ -285,7 +285,11 @@
 - Standalone [`Agent.Work`](agent/agent.go) accepts an optional [`Runtime`](agent/runtime.go)
   that binds per-execution `Services` for development and tests without a
   controller; `LocalRuntime` supplies fixed providers; omitted or nil leaves capabilities
-  unavailable. Work never reads providers from the caller's context. Local secret
+  unavailable. Each `Work` call generates a fresh command ID, passed to `Bind`,
+  `action.ExecutionFromContext`, artifact ownership and every provider call;
+  shared local providers key per-execution state by it. Local IDs are never
+  controller-dispatched or retried, so local checkpoints do not resume across
+  calls. Work never reads providers from the caller's context. Local secret
   reads stay limited to the action's `RequiredSecrets`; supplied local secrets
   replace controller delivery in readiness, so missing names fail before `Run`
   without exposing values. `DiscoverActions` and `Describe` accept the same
