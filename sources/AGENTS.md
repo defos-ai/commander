@@ -1,8 +1,8 @@
 # Working on the agent sources
 
 Released clients read `agents.yaml` from `main` with a strict parser. Clients
-before the release that added `tags` reject that key, so add tags to entries only
-after that release is published.
+released before tag support (v0.10.0 and earlier) reject `tags`, so their
+`get_agent_sources` fails until they upgrade.
 
 Read the [root guide](../AGENTS.md) and
 [package contract](../docs/agent-packages.md#sources-and-stable-references).
@@ -37,9 +37,6 @@ Read the [root guide](../AGENTS.md) and
 - `example` describes the Hacker News reading-digest workflow and remains a
   template for custom agents. Its digest uses public story metadata, not article
   contents. Keep the description aligned with the standalone example agent.
-- `log-observer` observes external application, infrastructure and security logs
-  and reports findings. Keep it separate from Commander's execution progress logs;
-  vulnerability validation belongs to cybersec and code fixes belong to fixer.
 - Keep package references explicit, including the builder's module path. Official
   entries use `@stable`; this means the repository's promoted root GitHub Latest
   stable semantic version, mapped to a module tag when applicable. Do not guess
@@ -51,7 +48,7 @@ Read the [root guide](../AGENTS.md) and
   `check-discovery-agent` searches and inspects checks for every engine, and
   `nuclei-check-agent`, `metasploit-check-agent` and `python-check-agent` each
   run only their engine's inspected checks. They run known checks against a
-  scoped target; broader exploitability assessment remains with cybersec.
+  scoped target. Code fixes belong to `fixer`.
 - This source list supports discovery; it does not enforce an installation allowlist.
   Spawner enforces its own trusted-owner policy independently; adding an entry
   here cannot authorize a different owner. External sources prompt an

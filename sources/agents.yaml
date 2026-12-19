@@ -12,63 +12,47 @@ agents:
     description: Smart, dedicated browser agent for navigating web applications, inspecting rendered pages, and capturing screenshots.
     source: github.com/defos-ai/commander-browser-agent@stable
     visibility: public
-  codex:
-    description: Performs coding and repository tasks with Codex, reports progress, and returns results and artifacts.
-    source: github.com/defos-ai/commander-codex-agent@stable
-    visibility: public
   example:
     description: Creates Hacker News reading digests with topic selection, public story fetching, filtering, ranking, and Markdown/JSON artifacts; a template for custom Commander agents.
     source: github.com/defos-ai/commander-example-agent@stable
     visibility: public
-  cybersec:
-    description: Comprehensive security agent for red and blue teaming, vulnerability discovery, exploitability validation, and remediation prioritization.
-    source: github.com/defos-ai/cybersec-agent@stable
-    visibility: private
   passive-recon:
     description: Validates reconnaissance targets and budgets, resolves DNS names to IPv4, and prepares scoped plans for active reconnaissance.
     source: github.com/defos-ai/recon-agents/passive-recon-agent@stable
     visibility: private
+    tags: [reconnaissance, cybersecurity]
   active-recon:
     description: Plans bounded port-scan batches and observes TCP, HTTP, and TLS services within the requested scope and budgets.
     source: github.com/defos-ai/recon-agents/active-recon-agent@stable
     visibility: private
+    tags: [reconnaissance, cybersecurity]
   inspector:
     description: Verifies accepted evidence and coverage, assembles host and service reports, and publishes downloadable findings.
     source: github.com/defos-ai/recon-agents/inspector-agent@stable
     visibility: private
+    tags: [reconnaissance, cybersecurity]
   check-discovery:
     description: Searches and inspects Nuclei, Metasploit and Python validation checks, then stores the exact inspected check for an engine runner.
     source: github.com/defos-ai/validation-agents/check-discovery-agent@stable
     visibility: private
+    tags: [validation, cybersecurity]
   nuclei-check:
     description: Runs an inspected Nuclei check in a fresh sandbox restricted to an operator-managed egress network and reports its verdict.
     source: github.com/defos-ai/validation-agents/nuclei-check-agent@stable
     visibility: private
+    tags: [validation, cybersecurity]
   metasploit-check:
     description: Runs an inspected Metasploit check in a fresh sandbox restricted to an operator-managed egress network and reports its verdict.
     source: github.com/defos-ai/validation-agents/metasploit-check-agent@stable
     visibility: private
+    tags: [validation, cybersecurity]
   python-check:
     description: Runs an inspected Python check in a fresh sandbox restricted to an operator-managed egress network, without host or control-plane credentials, and reports its verdict.
     source: github.com/defos-ai/validation-agents/python-check-agent@stable
     visibility: private
+    tags: [validation, cybersecurity]
   fixer:
     description: Fixes vulnerabilities in source code and prepares remediation patches.
     source: github.com/defos-ai/fixer-agent@stable
     visibility: private
-  log-observer:
-    description: Observes application, infrastructure, and security logs, correlates anomalies, and reports findings for investigation.
-    source: github.com/defos-ai/log-observer-agent@stable
-    visibility: private
-  exposure-monitor:
-    description: Protects internet-facing resources by identifying exposures and coordinating remediation.
-    source: github.com/defos-ai/exposure-monitor-agent@stable
-    visibility: private
-  identity-guard:
-    description: Identifies accounts with leaked credentials and revokes their access.
-    source: github.com/defos-ai/identity-guard-agent@stable
-    visibility: private
-  mail-filter:
-    description: Detects and blocks phishing and malware in inbound email.
-    source: github.com/defos-ai/mail-filter-agent@stable
-    visibility: private
+    tags: [remediation, cybersecurity]
