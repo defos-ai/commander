@@ -15,7 +15,7 @@ operation ID, status and progress. Use `get_operation` for saved state and quest
 
 Call `stop_agent` with a selector, for example
 `{"selector":{"type":"browser-agent","version":"v1.2.3"}}`.
-Supply at least one exact `ids`, `type`, `version` or `hostname`; supplied fields intersect.
+Supply at least one exact `ids`, `tags`, `type`, `version` or `hostname`; supplied fields intersect.
 The controller captures matches once. Inspect per-agent errors and use
 `describe_agent` to confirm `stopped`; `stop_requested` lets accepted work drain.
 Read saved state after uncertainty before submitting again. Deployment resources

@@ -7,6 +7,12 @@ responsibilities:
   - {{ printf "%q" . }}
 {{- end }}
 {{- end }}
+{{- if .Tags }}
+tags:
+{{- range .Tags }}
+  - {{ printf "%q" . }}
+{{- end }}
+{{- end }}
 {{- if .Dependencies }}
 dependencies:
 {{- range .Dependencies }}

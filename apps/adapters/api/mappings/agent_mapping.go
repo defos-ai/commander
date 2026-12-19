@@ -19,6 +19,7 @@ func ToAgentResponse(agent agents.Agent) models.AgentResponse {
 		StopRequestedAt:  agent.StopRequestedAt,
 		Server:           models.AgentServerResponse{IPAddress: agent.Server.IPAddress, Hostname: agent.Server.Hostname},
 		Responsibilities: slices.Clone(agent.Responsibilities),
+		Tags:             slices.Clone(agent.Tags),
 		Actions:          ToActionResponses(agent.Actions),
 		Config:           bytes.Clone(agent.Config),
 		ObservedAt:       agent.ObservedAt,
@@ -62,7 +63,7 @@ func ToAgentResponses(agents []agents.Agent) []models.AgentResponse {
 }
 
 func ToStopSelector(request models.StopSelectorRequest) agents.StopSelector {
-	return agents.StopSelector{IDs: request.IDs, Type: agents.AgentType(request.Type), Version: request.Version, Hostname: request.Hostname}
+	return agents.StopSelector{IDs: request.IDs, Tags: request.Tags, Type: agents.AgentType(request.Type), Version: request.Version, Hostname: request.Hostname}
 }
 
 func ToStopAgentsResponse(result agents.StopResult) models.StopAgentsResponse {

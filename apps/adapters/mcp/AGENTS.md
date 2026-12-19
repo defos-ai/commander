@@ -46,9 +46,10 @@ saved inventory. It identifies the agent package/build, independently of the
 Commander framework and software dependency versions. Omit unreported versions;
 never infer them from tags, framework versions or dependency guidance.
 
-`stop_agent` accepts `selector` with at least one exact `ids`, `type`, `version`
-or `hostname`; supplied fields intersect, and `ids` lists 1-100 unique agent IDs
-(one entry for a single agent). Reject supplied null/empty/unknown selector fields
+`stop_agent` accepts `selector` with at least one exact `ids`, `tags`, `type`,
+`version` or `hostname`; supplied fields intersect, `ids` lists 1-100 unique agent
+IDs (one entry for a single agent) and an agent must declare every listed tag.
+`get_agent_sources` returns source tags and accepts an optional exact `tag`. Reject supplied null/empty/unknown selector fields
 through the shared contract, including mixtures with valid fields. Pass it to
 the separately injected `AgentCommands.StopAgents`; only the controller captures
 and selects the fixed match set. MCP never matches or reselects inventory.

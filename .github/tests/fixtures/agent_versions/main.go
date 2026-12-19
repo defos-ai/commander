@@ -36,7 +36,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	spawned, err := spawner.NewAgent(config(files, os.Args[3]), nil, nil, "")
+	spawned, err := spawner.NewAgent(config(files, os.Args[3]), nil, nil, nil, "")
 	if err != nil {
 		return err
 	}

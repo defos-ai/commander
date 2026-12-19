@@ -32,6 +32,7 @@ func RegisterOpenAPI(paths, components map[string]any, options *jsonschema.ForOp
 	schema.Properties["stop_requested_at"].Description = "Read-only time when the controller first accepted graceful stop; absent before a stop is requested."
 	schema.Properties["stale"].Description = "Whether the heartbeat lease has expired at query time."
 	schema.Properties["work"].Description = "Current execution identifiers and action name; absent when no work is reported."
+	schema.Properties["tags"].Description = "Groups the agent declares, such as validation; use them to stop a group with the tags stop filter."
 	schema.Properties["dependencies"].Description = "Optional external-software installation guidance. Match missing requirements of kind executable by exact name. Declarations do not establish readiness or enforce versions."
 	components["Agent"] = schema
 	options.TypeSchemas[typeOf] = schema
@@ -66,6 +67,7 @@ func registerStopSchemas(components map[string]any, options *jsonschema.ForOptio
 				property.Description = "Exact agent " + name + " filter; supplied filters intersect."
 			}
 			describeStopIDs(schema.Properties["ids"], minimum)
+			describeStopTags(schema.Properties["tags"], minimum)
 			schema.Properties["version"].Description = "Exact reported agent version; values such as stable/latest are compared literally without release alias resolution."
 			schema.Properties["hostname"].Description = "Exact advertised server.hostname, without DNS resolution or case folding. For containers and Kubernetes this is the agent's container/Pod hostname, not its parent spawner or node."
 		case "AgentStopError":
@@ -89,6 +91,15 @@ func describeStopIDs(ids *jsonschema.Schema, minimum int) {
 	ids.Description = "Stop any of these exact agent IDs (1-100, unique); other supplied filters still intersect. Use a one-entry list for a single agent. Each listed ID without a current match is reported as agent_not_matched."
 }
 
+// describeStopTags documents the all-of tag filter.
+func describeStopTags(tags *jsonschema.Schema, minimum int) {
+	maximum := agents.MaxAgentTags
+	tags.MinLength = nil
+	tags.MinItems, tags.MaxItems, tags.UniqueItems = &minimum, &maximum, true
+	tags.Items.MinLength = &minimum
+	tags.Description = "Stop agents that declare every listed tag (1-16, unique); other supplied filters still intersect."
+}
+
 func registerAgentPaths(paths map[string]any) {
 	list := endpoints.OpenAPIQueryOperation("listAgents", "List agents", "Agent", map[string]any{
 		"type": "object", "required": []string{"items"},
@@ -103,7 +114,7 @@ func registerAgentPaths(paths map[string]any) {
 	detail["responses"].(map[string]any)["404"] = endpoints.OpenAPIResponse("agent_not_found", endpoints.OpenAPIRef("Error"))
 	paths["/api/v1/agents/{agent_id}"] = map[string]any{"get": detail}
 	stop := endpoints.OpenAPIQueryOperation("stopAgents", "Request graceful agent stops", "Agent", endpoints.OpenAPIRef("StopAgentsResponse"))
-	stop["description"] = "The controller captures agents matching the exact selector filters and requests graceful stop. At least one filter is required; ids, type, version and hostname intersect. ids selects any of up to 100 listed agents. New assignments are fenced while accepted work drains. 202 means at least one item is stop_requested, not confirmed shutdown. 200 also covers no matches or per-agent failures: always inspect errors. Read each agent by ID for confirmation or after uncertainty; do not retry automatically. Does not change host restart policies."
+	stop["description"] = "The controller captures agents matching the exact selector filters and requests graceful stop. At least one filter is required; ids, tags, type, version and hostname intersect. ids selects any of up to 100 listed agents. New assignments are fenced while accepted work drains. 202 means at least one item is stop_requested, not confirmed shutdown. 200 also covers no matches or per-agent failures: always inspect errors. Read each agent by ID for confirmation or after uncertainty; do not retry automatically. Does not change host restart policies."
 	stop["requestBody"] = map[string]any{
 		"required": true,
 		"content": map[string]any{"application/json": map[string]any{

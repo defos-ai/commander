@@ -273,6 +273,9 @@ func validateDescriptionState(description agentmodel.AgentSnapshot) error {
 	if err := agentmodel.ValidateDependencies(description.Dependencies); err != nil {
 		return err
 	}
+	if err := agentmodel.ValidateTags(description.Tags); err != nil {
+		return err
+	}
 	sessionIDs := map[string]bool{}
 	for _, item := range description.Sessions {
 		if err := item.Validate(); err != nil {

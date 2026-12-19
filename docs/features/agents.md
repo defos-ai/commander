@@ -47,7 +47,8 @@ With MCP, call `stop_agent`, for example:
 ```
 
 The HTTP API accepts the same body at `POST /api/v1/agents/stop`. Supply at least
-one filter; all supplied filters must match. List up to 100 agent IDs in `ids`, for example
+one filter; all supplied filters must match. To stop a group, use `{"selector":{"tags":["validation"]}}`; an agent must declare
+every listed tag. List up to 100 agent IDs in `ids`, for example
 `{"selector":{"ids":["browser-agent-0123abcd","nuclei-check-agent-89abcdef"]}}`;
 use one entry for a single instance. Each listed ID that matches no current agent
 is reported as `agent_not_matched`.

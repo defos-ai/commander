@@ -51,7 +51,7 @@ report as JSON. Use **Manage secrets** when an agent needs a value. See the
 Task details show the requested hostname filter separately from the assigned
 agent ID.
 In **Agents**, check agents and choose **Stop selected**, or use **Stop agents**
-to filter by ID, type, version or advertised hostname; supplied filters intersect. Confirm the criteria, then read saved
+to filter by ID, tag, type, version or advertised hostname; supplied filters intersect. Confirm the criteria, then read saved
 state to check shutdown. Open one agent to stop that exact instance.
 
 Open **Logs** for recent execution progress, or use a task's **View logs** button.

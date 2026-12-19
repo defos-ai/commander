@@ -34,6 +34,10 @@ Read the [agent guide](../AGENTS.md), [root guide](../../../AGENTS.md) and
   their requirements without installing dependencies or claiming they are ready.
   Larger counts return requested batch metadata and propose individual `spawn-agent`
   tasks with count omitted; planning does not launch a child or access secrets.
+  A `tag` input (exclusive with `package`) reads the injected `SourceCatalog` once,
+  returns the sorted tagged entries and proposes one `spawn-agent` child per entry
+  with its listed source, visibility and the requested count; it launches nothing
+  itself. Unknown tags fail, and source read errors stay generic.
   Preserve each child's controller
   execution, deadline, source approval and checkpoints; never reuse one command
   identity for several launches or expand the framework's checkpoint limit for

@@ -67,7 +67,8 @@
   fallback in agent search. Validate the optional string, render it as text, and
   keep it separate from software dependency version guidance and readiness.
 - Agent stop controls submit one authenticated `POST /api/v1/agents/stop` with
-  exact nonempty `ids`/type/version/hostname criteria. Checked list agents (up to
+  exact nonempty `ids`/`tags`/type/version/hostname criteria; the filter dialog's
+  Tag field sends a one-entry `tags`. Checked list agents (up to
   100, never already stopping), the Agent ID filter and individual stops all send
   `ids`; individual stops fix the ID;
   filter stops leave selection to the controller, independent of list search. Confirm

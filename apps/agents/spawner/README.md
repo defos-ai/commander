@@ -116,6 +116,13 @@ To request multiple instances, use `spawn-agent` with `count` from 1 to 100
 {"package":"github.com/defos-ai/commander-example-agent@v0.2.0","visibility":"public","count":3}
 ```
 
+To launch every [listed source](../../../sources/README.md) with a tag, pass `tag`
+instead of `package`; `count` then applies to each source:
+
+```json
+{"tag":"validation","count":1}
+```
+
 The controller dispatches one `spawn-agent` task per instance, each with its own
 deadline, source approval and launch checkpoints. `install-agent` collects the
 child results for one review; complete it with `agent_ids` and any limitations.

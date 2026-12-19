@@ -9,11 +9,13 @@ import (
 	"slices"
 	"strings"
 
+	spawneractions "github.com/defos-ai/commander/apps/agents/spawner/actions"
 	"github.com/defos-ai/commander/apps/agents/spawner/packages"
 	"github.com/defos-ai/commander/apps/agents/spawner/runtimes"
 	"github.com/defos-ai/commander/apps/agents/spawner/runtimes/docker"
 	"github.com/defos-ai/commander/apps/agents/spawner/runtimes/kubernetes"
 	"github.com/defos-ai/commander/apps/agents/spawner/runtimes/native"
+	sourcepackages "github.com/defos-ai/commander/framework/agent/packages"
 	"github.com/defos-ai/commander/framework/comms"
 	"github.com/defos-ai/commander/framework/domain/artifacts"
 	"github.com/defos-ai/commander/providers/fs"
@@ -29,6 +31,7 @@ type dependencies struct {
 	ArtifactFileStore artifacts.ArtifactFileStore
 	Runtime           runtimes.Runtime
 	Resolver          *packages.Resolver
+	Catalog           spawneractions.SourceCatalog
 	closers           []func() error
 }
 
@@ -86,8 +89,11 @@ func openDependencies(ctx context.Context, configuration config) (result *depend
 func (d *dependencies) openRuntime(ctx context.Context, configuration config, podClient *kubernetes.Client) (err error) {
 	resolver := packages.NewResolver(nil)
 	d.Resolver = resolver
+	sources := sourcepackages.NewClient(nil)
+	d.Catalog = spawneractions.URLSourceCatalog{Client: sources, URL: sourcepackages.DefaultSourcesURL}
 	d.closers = append(d.closers, func() error {
 		resolver.CloseIdleConnections()
+		sources.CloseIdleConnections()
 		return nil
 	})
 	if podClient != nil {

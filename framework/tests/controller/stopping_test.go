@@ -167,6 +167,41 @@ func TestControllerStopSelectorIDsStopsListedMatchesAndReportsTheRest(t *testing
 	}
 }
 
+func TestControllerStopSelectorTagsStopAgentsDeclaringEveryTag(t *testing.T) {
+	fixture := fixtures.NewStoppingController(t)
+	fixture.Config.LeaseSweepInterval = time.Hour
+	nuclei := fixtures.StopSelectionRecord("nuclei-check-agent-00000001", "nuclei-check-agent", "v1.0.0", "k8s-prod")
+	nuclei.Tags = []string{"validation", "engine"}
+	python := fixtures.StopSelectionRecord("python-check-agent-00000001", "python-check-agent", "v1.0.0", "k8s-prod")
+	python.Tags = []string{"validation", "engine"}
+	discovery := fixtures.StopSelectionRecord("check-discovery-agent-00000001", "check-discovery-agent", "v1.0.0", "k8s-prod")
+	discovery.Tags = []string{"validation"}
+	untagged := fixtures.StopSelectionRecord("browser-agent-00000001", "browser-agent", "v1.0.0", "k8s-prod")
+	inventory := fakes.NewStopSelectionInventory(nuclei, python, discovery, untagged)
+	fixture.Config.AgentStore = inventory
+	fixture.Start(t)
+	client := fixture.CommandClient(t)
+
+	result, err := client.StopAgents(fixture.Context, agents.StopSelector{Tags: []string{"validation", "engine"}})
+
+	if err != nil || result.Validate() != nil || len(result.Errors) != 0 || len(result.Agents) != 2 ||
+		result.Agents[0].ID != nuclei.ID || result.Agents[1].ID != python.ID {
+		t.Fatalf("tags selector did not stop exactly the agents declaring every tag: %+v, %v", result, err)
+	}
+	for _, untouched := range []agents.Agent{discovery, untagged} {
+		saved, err := inventory.Get(fixture.Context, untouched.ID)
+		if err != nil || saved.Status != agents.AgentReady || saved.StopCommandID != "" {
+			t.Fatalf("tags selector stopped an agent missing a tag: %+v, %v", saved, err)
+		}
+	}
+	for _, raw := range []string{`{"selector":{"tags":[]}}`, `{"selector":{"tags":["Validation"]}}`, `{"selector":{"tags":"validation"}}`, `{"selector":{"tags":["validation","validation"]}}`} {
+		var command controllercommands.StopAgentsCommand
+		if err := domain.Decode(json.RawMessage(raw), &command); err == nil {
+			t.Fatalf("malformed tags selector was accepted: %s", raw)
+		}
+	}
+}
+
 func TestControllerStopSelectorReportsPartialFailureWithoutEnrollingReplacement(t *testing.T) {
 	fixture := fixtures.NewStoppingController(t)
 	fixture.Config.LeaseSweepInterval = time.Hour

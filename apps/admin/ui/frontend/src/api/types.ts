@@ -67,6 +67,8 @@ export interface TaskSelector {
 export interface StopSelector {
   /** Any of these agent IDs (1-100, unique); a single agent is a one-entry list. */
   ids?: string[];
+  /** Agents must declare every listed tag. */
+  tags?: string[];
   type?: string;
   version?: string;
   hostname?: string;
@@ -82,6 +84,8 @@ export interface Agent {
   stop_requested_at?: string;
   server: { ip_address: string; hostname: string };
   responsibilities: string[] | null;
+  /** Groups the agent declares, such as "validation". */
+  tags?: string[];
   dependencies?: AgentDependency[];
   actions: Action[] | null;
   discovery_scope: { paths: string[] | null; services: string[] | null } | null;

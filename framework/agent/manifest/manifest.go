@@ -33,6 +33,7 @@ type Manifest struct {
 	Type             string                 `yaml:"type"`
 	Version          string                 `yaml:"version"`
 	Responsibilities []string               `yaml:"responsibilities,omitempty"`
+	Tags             []string               `yaml:"tags,omitempty"`
 	Dependencies     []agents.Dependency    `yaml:"dependencies,omitempty"`
 	Actions          []Action               `yaml:"actions,omitempty"`
 	Native           map[string]NativeAsset `yaml:"native"`
@@ -184,7 +185,7 @@ func validateYAMLMapping(node *yaml.Node, depth int) error {
 // validateYAMLEntry checks one mapping value; top-level metadata lists and the
 // schema version have their own shapes, everything else nests strings and maps.
 func validateYAMLEntry(key string, value *yaml.Node, depth int) error {
-	if depth == 0 && (key == "responsibilities" || key == "actions" || key == "dependencies") {
+	if depth == 0 && (key == "responsibilities" || key == "tags" || key == "actions" || key == "dependencies") {
 		if err := validateMetadataList(value, key); err != nil {
 			return fmt.Errorf("%s: %w", key, err)
 		}
@@ -206,7 +207,7 @@ func validateMetadataList(node *yaml.Node, field string) error {
 	if node.Kind != yaml.SequenceNode || node.Tag != "!!seq" || node.Anchor != "" || len(node.Content) > maxDescriptionItems {
 		return errors.New("expected a sequence of at most 100 entries")
 	}
-	if len(node.Content) == 0 && field != "dependencies" {
+	if len(node.Content) == 0 && field != "dependencies" && field != "tags" {
 		return errors.New("expected a nonempty sequence of at most 100 entries")
 	}
 	want := yaml.ScalarNode
@@ -237,6 +238,9 @@ func (m Manifest) Validate() error {
 		return errors.New("agent manifest version must be a nonzero stable vMAJOR.MINOR.PATCH tag")
 	}
 	if err := m.validateDescription(); err != nil {
+		return err
+	}
+	if err := agents.ValidateTags(m.Tags); err != nil {
 		return err
 	}
 	if err := agents.ValidateDependencies(m.Dependencies); err != nil {

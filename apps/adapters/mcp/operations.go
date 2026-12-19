@@ -400,7 +400,11 @@ func missionDefinitionSchema() string {
 }
 
 func objectSchema(properties map[string]any, required ...string) string {
-	data, err := json.Marshal(map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false})
+	schema := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	data, err := json.Marshal(schema)
 	if err != nil {
 		panic(err)
 	}

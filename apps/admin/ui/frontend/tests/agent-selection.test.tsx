@@ -32,6 +32,22 @@ describe('stopping selected agents', () => {
     expect(screen.queryByRole('button', { name: /Stop selected/ })).toBeNull();
   });
 
+  it('shows agent tags and stops a tag group through the filter dialog', async () => {
+    const tagged = { ...readyAgent('5'), tags: ['validation'] };
+    const api = agentStopAPI([tagged, readyAgent('6')], { status: 202, body: { items: [stopRequested(tagged)] } });
+    await act(async () => { view(); });
+
+    expect(await screen.findByText('Tags: validation')).toBeVisible();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop agents' })); });
+    const dialog = screen.getByRole('dialog', { name: 'Stop agents' });
+    fireEvent.change(within(dialog).getByLabelText('Tag'), { target: { value: 'validation' } });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'I confirm stopping the agents selected above.' }));
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Request stop' })); });
+
+    expect(api.submissions()).toEqual([{ selector: { tags: ['validation'] } }]);
+    expect(within(screen.getByRole('region', { name: 'Stop results' })).getByText('Stop requested')).toBeVisible();
+  });
+
   it('does not offer agents that are already stopping', async () => {
     const stopping = stopRequested(readyAgent('4'));
     agentStopAPI([stopping], { status: 200, body: { items: [] } });

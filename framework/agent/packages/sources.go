@@ -6,12 +6,18 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 
+	"github.com/defos-ai/commander/framework/domain/agents"
 	"go.yaml.in/yaml/v3"
 )
 
 const MaxSourcesBytes = 64 << 10
+
+// DefaultSourcesURL is Commander's public source list on the default branch.
+const DefaultSourcesURL = "https://raw.githubusercontent.com/defos-ai/commander/main/sources/agents.yaml"
 
 type Sources struct {
 	SchemaVersion int              `yaml:"schema_version"`
@@ -22,6 +28,15 @@ type Entry struct {
 	Description string     `yaml:"description"`
 	Source      string     `yaml:"source"`
 	Visibility  Visibility `yaml:"visibility"`
+	// Tags mirror the groups the agent declares, so a group can be spawned
+	// before any of its agents run; see agents.ValidateTags.
+	Tags []string `yaml:"tags,omitempty"`
+}
+
+// NamedEntry is a source entry with its alias.
+type NamedEntry struct {
+	Name string
+	Entry
 }
 
 // Visibility describes repository access, not package trust or image visibility.
@@ -80,12 +95,30 @@ func validateYAML(node *yaml.Node, depth int) error {
 		return validateYAMLMapping(node, depth)
 	case yaml.ScalarNode:
 		if node.Tag != "!!str" {
-			return errors.New("expected a string or mapping")
+			return errors.New("expected a string, list or mapping")
 		}
 		return nil
+	case yaml.SequenceNode:
+		return validateYAMLSequence(node, depth)
 	default:
-		return errors.New("expected a string or mapping")
+		return errors.New("expected a string, list or mapping")
 	}
+}
+
+// validateYAMLSequence accepts lists of strings only, such as tags.
+func validateYAMLSequence(node *yaml.Node, depth int) error {
+	if node.Tag != "!!seq" {
+		return errors.New("unsupported list tag")
+	}
+	for _, item := range node.Content {
+		if item.Kind != yaml.ScalarNode {
+			return errors.New("lists must contain strings")
+		}
+		if err := validateYAML(item, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateYAMLMapping(node *yaml.Node, depth int) error {
@@ -144,8 +177,23 @@ func (c Sources) Validate() error {
 		if _, err := ParseSelector(entry.Source); err != nil {
 			return fmt.Errorf("agent alias %q: %w", name, err)
 		}
+		if err := agents.ValidateTags(entry.Tags); err != nil {
+			return fmt.Errorf("agent alias %q: %w", name, err)
+		}
 	}
 	return nil
+}
+
+// Tagged returns the entries that declare tag, sorted by alias.
+func (c Sources) Tagged(tag string) []NamedEntry {
+	var entries []NamedEntry
+	for name, entry := range c.Agents {
+		if slices.Contains(entry.Tags, tag) {
+			entries = append(entries, NamedEntry{Name: name, Entry: entry})
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	return entries
 }
 
 func (c Sources) Lookup(name string) (Entry, error) {

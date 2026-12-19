@@ -167,7 +167,7 @@ func addActionTools(server *mcp.Server, config Config) {
 }
 
 func addAgentInventoryTools(server *mcp.Server, config Config) {
-	addTool(server, "list_agents", "List agent IDs, reported package versions, responsibilities, current work, hosts, freshness and action readiness without schemas. Unreported versions are omitted. Expired leases are stale. Use describe_action for schemas or describe_agent for full details and dependency installation guidance.", emptySchema,
+	addTool(server, "list_agents", "List agent IDs, reported package versions, tags, responsibilities, current work, hosts, freshness and action readiness without schemas. Unreported versions are omitted. Expired leases are stale. Use describe_action for schemas or describe_agent for full details and dependency installation guidance.", emptySchema,
 		func(ctx context.Context, _ struct{}) (agentList, error) {
 			agents, err := config.AgentStore.List(ctx)
 			if err != nil {

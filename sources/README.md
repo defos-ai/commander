@@ -35,7 +35,8 @@ See [private package setup](../apps/agents/spawner/README.md#private-github-pack
 
 ## Maintenance
 
-To add an agent, add an entry with its capabilities, source and repository visibility:
+To add an agent, add an entry with its capabilities, source and repository visibility.
+Optional `tags` should match the tags the agent declares:
 
 ```yaml
 schema_version: 1
@@ -44,7 +45,10 @@ agents:
     description: Demonstrates custom Commander actions.
     source: github.com/defos-ai/commander-example-agent@stable
     visibility: public
+    tags: [example]
 ```
+
+Assign `spawn-agent` with `{"tag":"example"}` to launch every entry with that tag.
 
 See [package publishing](../docs/agent-packages.md) and [AGENTS.md](AGENTS.md)
 for validation and source rules.

@@ -13,11 +13,27 @@ import (
 	"github.com/defos-ai/commander/framework/agent/action"
 	"github.com/defos-ai/commander/framework/agent/packages"
 	actionmodel "github.com/defos-ai/commander/framework/domain/actions"
+	"github.com/defos-ai/commander/framework/domain/agents"
 	"github.com/defos-ai/commander/framework/id"
 )
 
 const SpawnAgentName = "spawn-agent"
-const SpawnAgentDescription = "Launch compatible agent releases; count defaults to 1 and must be between 1 and 100. For count 1, wait for the assigned agent's registration and return its identity and per-action readiness without full schemas. Registration can succeed while actions have missing requirements. For larger counts, return the requested batch and propose one spawn-agent task per instance for controller dispatch; review child results for actual launches. Each launch has its own deadline, checkpoints and source approval. Use an exact version when all instances must use the same release. A source-list entry is not required. github.com/defos-ai sources proceed automatically. For other owners each running launch asks an installation question: operator first, model allowed after fallback_at. Yes resumes that execution; No prevents its launch. Answer the saved question rather than assigning replacement work. No approval ID or boolean belongs in input and no owner trust is saved. A GitHub URL, omitted version or @stable selects the promoted Latest release; exact @vMAJOR.MINOR.PATCH is also accepted. Each launch saves its resolved version for retries. Preserve the supplied repository visibility; private packages use the host's GITHUB_TOKEN or managed secrets, never tokens in input. The controller independently persists registration. Launch settings remain controlled by the spawner host. Read the spawner agent's responsibilities for the installation workflow."
+const SpawnAgentDescription = "Launch compatible agent releases; count defaults to 1 and must be between 1 and 100. Pass tag instead of package, such as validation, to launch every listed agent source declaring that tag: the result lists the selected sources and proposes one spawn-agent task per source with its listed visibility and the requested count. For count 1, wait for the assigned agent's registration and return its identity and per-action readiness without full schemas. Registration can succeed while actions have missing requirements. For larger counts, return the requested batch and propose one spawn-agent task per instance for controller dispatch; review child results for actual launches. Each launch has its own deadline, checkpoints and source approval. Use an exact version when all instances must use the same release. A source-list entry is not required. github.com/defos-ai sources proceed automatically. For other owners each running launch asks an installation question: operator first, model allowed after fallback_at. Yes resumes that execution; No prevents its launch. Answer the saved question rather than assigning replacement work. No approval ID or boolean belongs in input and no owner trust is saved. A GitHub URL, omitted version or @stable selects the promoted Latest release; exact @vMAJOR.MINOR.PATCH is also accepted. Each launch saves its resolved version for retries. Preserve the supplied repository visibility; private packages use the host's GITHUB_TOKEN or managed secrets, never tokens in input. The controller independently persists registration. Launch settings remain controlled by the spawner host. Read the spawner agent's responsibilities for the installation workflow."
+
+// SourceCatalog reads the host-configured agent source list for tag launches.
+type SourceCatalog interface {
+	Sources(ctx context.Context) (packages.Sources, error)
+}
+
+// URLSourceCatalog reads the source list from a host-configured HTTPS URL.
+type URLSourceCatalog struct {
+	Client *packages.Client
+	URL    string
+}
+
+func (c URLSourceCatalog) Sources(ctx context.Context) (packages.Sources, error) {
+	return c.Client.LoadSources(ctx, c.URL)
+}
 
 // Spawner uses execution checkpoints for action launches. A retry observes the
 // saved launch for the same command rather than starting another agent.
@@ -26,14 +42,28 @@ type Spawner interface {
 }
 
 type SpawnAgentInput struct {
-	Package    string              `json:"package"`
+	Package    string              `json:"package,omitempty"`
+	Tag        string              `json:"tag,omitempty"`
 	Visibility packages.Visibility `json:"visibility,omitempty"`
 	Count      int                 `json:"count,omitempty"`
+}
+
+// taggedLaunch is one source selected by a tag launch.
+type taggedLaunch struct {
+	Name       string              `json:"name"`
+	Package    string              `json:"package"`
+	Visibility packages.Visibility `json:"visibility"`
 }
 
 func (input SpawnAgentInput) Validate() error {
 	if input.Count < 1 || input.Count > 100 {
 		return errors.New("count must be between 1 and 100")
+	}
+	if (input.Package == "") == (input.Tag == "") {
+		return errors.New("supply exactly one of package or tag")
+	}
+	if input.Tag != "" {
+		return agents.ValidateTags([]string{input.Tag})
 	}
 	if input.Visibility != packages.Public && input.Visibility != packages.Private {
 		return errors.New("visibility must be public or private")
@@ -42,9 +72,12 @@ func (input SpawnAgentInput) Validate() error {
 	return err
 }
 
-func NewSpawnAgent(launcher Spawner) (*action.Func[SpawnAgentInput, map[string]any], error) {
+func NewSpawnAgent(launcher Spawner, catalog SourceCatalog) (*action.Func[SpawnAgentInput, map[string]any], error) {
 	if launcher == nil {
 		return nil, errors.New("agent launcher is required")
+	}
+	if catalog == nil {
+		return nil, errors.New("agent source catalog is required")
 	}
 	return action.NewFunc(action.FuncConfig[SpawnAgentInput, map[string]any]{
 		Action: actionmodel.Action{
@@ -53,11 +86,12 @@ func NewSpawnAgent(launcher Spawner) (*action.Func[SpawnAgentInput, map[string]a
 			InputSchema: json.RawMessage(`{
 				"type":"object",
 				"properties":{
+					"tag":{"type":"string","minLength":1,"maxLength":63,"description":"Launch every agent source that declares this tag, such as validation, instead of one package. Each source becomes its own spawn-agent task with its listed visibility and the requested count."},
 					"package":{"type":"string","description":"GitHub repository URL or github.com/owner/repository[/module/path], optionally followed by @stable or @vMAJOR.MINOR.PATCH; omitted version means stable. Owners outside defos-ai trigger an installation question from the running action."},
 					"visibility":{"type":"string","enum":["public","private"],"default":"public","description":"GitHub repository visibility from the listed agent sources or operator; omitted means public. This does not grant access or change Docker image visibility."},
 					"count":{"type":"integer","minimum":1,"maximum":100,"default":1,"description":"Number of instances requested. More than one proposes individual spawn-agent tasks for the controller; the limit applies to this request, not the deployment."}
 				},
-				"required":["package"],
+				"oneOf":[{"required":["package"]},{"required":["tag"]}],
 				"additionalProperties":false
 			}`),
 			OutputSchema: json.RawMessage(`{
@@ -118,6 +152,22 @@ func NewSpawnAgent(launcher Spawner) (*action.Func[SpawnAgentInput, map[string]a
 					},
 					"required":["package","visibility","count"],
 					"additionalProperties":false
+				},{
+					"properties":{
+						"tag":{"type":"string"},
+						"count":{"type":"integer","minimum":1,"maximum":100},
+						"sources":{"type":"array","minItems":1,"items":{
+							"type":"object",
+							"properties":{
+								"name":{"type":"string"},
+								"package":{"type":"string"},
+								"visibility":{"type":"string","enum":["public","private"]}
+							},
+							"required":["name","package","visibility"],"additionalProperties":false
+						}}
+					},
+					"required":["tag","count","sources"],
+					"additionalProperties":false
 				}]
 			}`),
 		},
@@ -126,6 +176,9 @@ func NewSpawnAgent(launcher Spawner) (*action.Func[SpawnAgentInput, map[string]a
 			requestID, err := spawnRequestID(ctx)
 			if err != nil {
 				return nil, err
+			}
+			if input.Tag != "" {
+				return tagLaunches(ctx, catalog, input)
 			}
 			if input.Count > 1 {
 				return map[string]any{"package": input.Package, "visibility": input.Visibility, "count": input.Count}, nil
@@ -139,7 +192,10 @@ func NewSpawnAgent(launcher Spawner) (*action.Func[SpawnAgentInput, map[string]a
 				"runtime": result.Runtime, "runtime_details": result.RuntimeDetails, "actions": readiness.SummarizeActions(result.Actions),
 			}, nil
 		},
-		NextActions: func(_ context.Context, input SpawnAgentInput, _ map[string]any) ([]action.NextAction, error) {
+		NextActions: func(_ context.Context, input SpawnAgentInput, output map[string]any) ([]action.NextAction, error) {
+			if input.Tag != "" {
+				return proposeTagLaunches(input, output)
+			}
 			if input.Count == 1 {
 				return nil, nil
 			}
@@ -157,6 +213,41 @@ func NewSpawnAgent(launcher Spawner) (*action.Func[SpawnAgentInput, map[string]a
 			return proposals, nil
 		},
 	})
+}
+
+// tagLaunches captures the tagged sources once, so retries and children use
+// the same selection even if the source list changes.
+func tagLaunches(ctx context.Context, catalog SourceCatalog, input SpawnAgentInput) (map[string]any, error) {
+	sources, err := catalog.Sources(ctx)
+	if err != nil {
+		return nil, errors.New("agent sources read failed")
+	}
+	entries := sources.Tagged(input.Tag)
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("no agent sources declare tag %q", input.Tag)
+	}
+	launches := make([]taggedLaunch, len(entries))
+	for i, entry := range entries {
+		launches[i] = taggedLaunch{Name: entry.Name, Package: entry.Source, Visibility: entry.Visibility}
+	}
+	return map[string]any{"tag": input.Tag, "count": input.Count, "sources": launches}, nil
+}
+
+func proposeTagLaunches(input SpawnAgentInput, output map[string]any) ([]action.NextAction, error) {
+	launches, ok := output["sources"].([]taggedLaunch)
+	if !ok {
+		return nil, errors.New("tag launch output is missing its sources")
+	}
+	proposals := make([]action.NextAction, len(launches))
+	for i, launch := range launches {
+		data, err := json.Marshal(SpawnAgentInput{Package: launch.Package, Visibility: launch.Visibility, Count: input.Count})
+		if err != nil {
+			return nil, err
+		}
+		proposals[i] = action.NextAction{ActionName: SpawnAgentName, Input: data,
+			Reason: fmt.Sprintf("Launch %s for tag %s", launch.Name, input.Tag)}
+	}
+	return proposals, nil
 }
 
 func spawnSingle(ctx context.Context, launcher Spawner, requestID string, input SpawnAgentInput) (runtimes.Result, error) {

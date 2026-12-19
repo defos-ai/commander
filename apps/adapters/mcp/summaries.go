@@ -34,6 +34,7 @@ type agentSummary struct {
 	Work             *agents.Work         `json:"work,omitempty"`
 	Server           agents.ServerInfo    `json:"server"`
 	Responsibilities []string             `json:"responsibilities,omitempty"`
+	Tags             []string             `json:"tags,omitempty"`
 	Actions          []agentActionSummary `json:"actions"`
 	LastSeen         time.Time            `json:"last_seen"`
 	LastHeartbeat    time.Time            `json:"last_heartbeat"`
@@ -52,7 +53,7 @@ func summarizeAgent(agent agents.Agent) agentSummary {
 	}
 	return agentSummary{
 		ID: agent.ID, Type: agent.Type, Version: agent.Version, Status: agent.Status, Work: agent.Work, Server: agent.Server,
-		Responsibilities: agent.Responsibilities, Actions: items,
+		Responsibilities: agent.Responsibilities, Tags: slices.Clone(agent.Tags), Actions: items,
 		LastSeen: agent.LastSeen, LastHeartbeat: agent.LastHeartbeat, LeaseExpiresAt: agent.LeaseExpiresAt, Stale: agent.Stale,
 	}
 }

@@ -11,6 +11,7 @@ export type AgentStopFailureCode = 'agent_not_found' | 'agent_not_matched' | 'ag
 const stopFailureCodes: readonly unknown[] = ['agent_not_found', 'agent_not_matched', 'agent_stop_uncertain', 'agent_stop_not_requested'];
 
 export const maxStopSelectorIDs = 100;
+export const maxAgentTags = 16;
 
 export interface AgentStopResult {
   items: Agent[];
@@ -32,6 +33,14 @@ function isAgentID(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 63 && agentID.test(value);
 }
 
+function isTag(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 63 && agentType.test(value);
+}
+
+function validTags(tags: unknown, minimum: number): tags is string[] {
+  return Array.isArray(tags) && tags.length >= minimum && tags.length <= maxAgentTags && tags.every(isTag) && new Set(tags).size === tags.length;
+}
+
 function validStopIDs(ids: unknown): boolean {
   return ids === undefined || Array.isArray(ids) && ids.length > 0 && ids.length <= maxStopSelectorIDs &&
     ids.every(isAgentID) && new Set(ids).size === ids.length;
@@ -39,8 +48,8 @@ function validStopIDs(ids: unknown): boolean {
 
 export function validStopSelector(selector: unknown): selector is StopSelector {
   if (!isObject(selector) || !Object.values(selector).some(value => value !== undefined) ||
-    Object.keys(selector).some(name => !['ids', 'type', 'version', 'hostname'].includes(name))) return false;
-  return validStopIDs(selector.ids) &&
+    Object.keys(selector).some(name => !['ids', 'tags', 'type', 'version', 'hostname'].includes(name))) return false;
+  return validStopIDs(selector.ids) && (selector.tags === undefined || validTags(selector.tags, 1)) &&
     (selector.type === undefined || typeof selector.type === 'string' && selector.type.length <= 63 && agentType.test(selector.type)) &&
     (selector.version === undefined || typeof selector.version === 'string' && selector.version !== '' &&
       new TextEncoder().encode(selector.version).length <= 128 && !/[\p{White_Space}\p{Cc}]/u.test(selector.version)) &&
@@ -79,6 +88,7 @@ function isAgent(value: unknown): value is Agent {
     (value.work === undefined || value.work === null || isWork(value.work)) &&
     isObject(value.server) && typeof value.server.ip_address === 'string' && typeof value.server.hostname === 'string' &&
     isNullableStringArray(value.responsibilities) &&
+    (value.tags === undefined || validTags(value.tags, 0)) &&
     (value.dependencies === undefined || (Array.isArray(value.dependencies) && value.dependencies.every(isDependency))) &&
     (value.actions === null || (Array.isArray(value.actions) && value.actions.every(isAction))) &&
     (value.discovery_scope === null || (isObject(value.discovery_scope) &&
@@ -104,6 +114,7 @@ export async function getAgent(url: string, credentials: Session, id: string, si
 
 export function matchesStopSelector(agent: Agent, selector: StopSelector): boolean {
   return (selector.ids === undefined || selector.ids.includes(agent.id)) &&
+    (selector.tags === undefined || selector.tags.every(tag => agent.tags?.includes(tag))) &&
     (selector.type === undefined || agent.type === selector.type) &&
     (selector.version === undefined || agent.version === selector.version) &&
     (selector.hostname === undefined || agent.server.hostname === selector.hostname);

@@ -53,6 +53,7 @@ func (record Agent) Clone() Agent {
 	record.Sessions = sessions.CloneAll(record.Sessions)
 	record.Work = record.Work.Clone()
 	record.Responsibilities = slices.Clone(record.Responsibilities)
+	record.Tags = slices.Clone(record.Tags)
 	record.Dependencies = slices.Clone(record.Dependencies)
 	if record.DiscoveryScope != nil {
 		scope := *record.DiscoveryScope

@@ -67,6 +67,8 @@ type: example-agent
 version: v0.4.0
 responsibilities:
   - Analyze text and produce a Markdown summary.
+tags:
+  - example
 actions:
   - name: analyze-text
     description: Analyze text and propose a summary.
@@ -80,6 +82,9 @@ docker:
 
 - Match `type` to the executable's registered agent type and `version` to the release.
 - List responsibilities and action summaries so people and models can assess the package.
+- Optionally list `tags` (up to 16 lowercase names, such as `validation`) and use the
+  same values in `AgentConfig.Tags`. Operators stop a group by tag; mirror the tags in
+  the [source list](../sources/README.md) so `spawn-agent` can launch the group.
 - For native delivery, attach the named executable to the same release; do not use an archive.
 - For Docker, publish a digest-pinned image with its entrypoint and dependencies.
 - Provide at least one delivery mode. Declare external software in optional

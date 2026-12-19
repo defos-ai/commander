@@ -26,7 +26,7 @@ func Responsibilities() []string {
 	}
 }
 
-func NewAgent(config agents.AgentConfig, launcher spawneractions.Spawner, resolver *packages.Resolver, runtimeKind runtimes.RuntimeKind) (*agents.Agent, error) {
+func NewAgent(config agents.AgentConfig, launcher spawneractions.Spawner, resolver *packages.Resolver, catalog spawneractions.SourceCatalog, runtimeKind runtimes.RuntimeKind) (*agents.Agent, error) {
 	config.Type = AgentType
 	if config.Version == "" {
 		config.Version = Version
@@ -36,7 +36,7 @@ func NewAgent(config agents.AgentConfig, launcher spawneractions.Spawner, resolv
 	}
 	if config.Actions == nil {
 		var err error
-		config.Actions, err = NewActions(launcher, resolver, runtimeKind)
+		config.Actions, err = NewActions(launcher, resolver, catalog, runtimeKind)
 		if err != nil {
 			return nil, err
 		}
@@ -44,8 +44,8 @@ func NewAgent(config agents.AgentConfig, launcher spawneractions.Spawner, resolv
 	return agents.NewAgent(config)
 }
 
-func NewActions(launcher spawneractions.Spawner, resolver *packages.Resolver, runtimeKind runtimes.RuntimeKind) ([]action.Executor, error) {
-	spawn, err := spawneractions.NewSpawnAgent(launcher)
+func NewActions(launcher spawneractions.Spawner, resolver *packages.Resolver, catalog spawneractions.SourceCatalog, runtimeKind runtimes.RuntimeKind) ([]action.Executor, error) {
+	spawn, err := spawneractions.NewSpawnAgent(launcher, catalog)
 	if err != nil {
 		return nil, err
 	}

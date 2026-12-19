@@ -31,8 +31,11 @@ type AgentConfig struct {
 	Version  string
 	// Server overrides host information. Missing fields use SERVER_IP_ADDRESS
 	// and SERVER_HOSTNAME, then local discovery, once at construction.
-	Server            ServerInfo
-	Responsibilities  []string
+	Server           ServerInfo
+	Responsibilities []string
+	// Tags group agents, for example "validation", so operators can spawn or
+	// stop a group at once; see agentmodel.ValidateTags.
+	Tags              []string
 	Dependencies      []agentmodel.Dependency
 	Actions           []action.Executor
 	PublicConfig      json.RawMessage
@@ -77,6 +80,9 @@ func NewAgent(config AgentConfig) (*Agent, error) {
 	if err := agentmodel.ValidateDependencies(config.Dependencies); err != nil {
 		return nil, err
 	}
+	if err := agentmodel.ValidateTags(config.Tags); err != nil {
+		return nil, err
+	}
 	if err := validateActionDefinitions(config.Actions); err != nil {
 		return nil, err
 	}
@@ -97,6 +103,7 @@ func NewAgent(config AgentConfig) (*Agent, error) {
 	}
 	config.Actions = append([]action.Executor(nil), config.Actions...)
 	config.Responsibilities = append([]string(nil), config.Responsibilities...)
+	config.Tags = slices.Clone(config.Tags)
 	config.Dependencies = slices.Clone(config.Dependencies)
 	config.PublicConfig = append(json.RawMessage(nil), config.PublicConfig...)
 	secretRuntime, err := newSecretRuntime(config.Secrets, config.ID, string(config.Type), config.Actions)
@@ -189,6 +196,7 @@ func (a *Agent) Describe(runtime ...Runtime) AgentSnapshot {
 		Work:             state.work.Clone(),
 		Server:           a.config.Server,
 		Responsibilities: append([]string(nil), a.config.Responsibilities...),
+		Tags:             slices.Clone(a.config.Tags),
 		Dependencies:     slices.Clone(a.config.Dependencies),
 		DiscoveryScope:   state.scope.Clone(), Config: append(json.RawMessage(nil), a.config.PublicConfig...),
 		Actions: make([]actionmodel.Action, 0, len(a.config.Actions)),

@@ -209,8 +209,8 @@
   Unconfirmed stops retain inventory records and status with stale lease metadata;
   confirmed stops expire normally. Agent-reported snapshots cannot request a stop.
   `StopAgents` applies a nonempty exact `agents.StopSelector` to one sorted inventory
-  snapshot inside coordination. Supplied IDs/type/version/hostname criteria
-  intersect; IDs matches any listed agent, and each listed ID without a current
+  snapshot inside coordination. Supplied IDs/tags/type/version/hostname criteria
+  intersect; an agent must declare every listed tag; IDs matches any listed agent, and each listed ID without a current
   match is reported as `agent_not_matched` rather than ignored;
   versions are reported package strings, not tag selectors. The captured IDs are
   fixed for that submission, so later registrations are not enrolled. Save all

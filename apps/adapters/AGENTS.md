@@ -51,7 +51,7 @@
   different-action children use normal selection. Unmatched work remains queued.
 - Agent stop controls use the separately injected `AgentCommands` capability and
   `StopAgents` command. API `/api/v1/agents/stop` and MCP `stop_agent` accept a
-  `selector` with exact `ids`, `type`, reported `version` and/or `hostname`;
+  `selector` with exact `ids`, `tags`, `type`, reported `version` and/or `hostname`;
   supplied criteria intersect. Reject missing/empty selectors, empty/null supplied values and
   unknown fields. Adapters validate and forward criteria; only the controller
   captures the matching inventory once and requests stops. Do not list, match

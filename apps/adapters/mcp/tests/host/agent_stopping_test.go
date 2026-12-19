@@ -165,6 +165,8 @@ func TestStopAgentRejectsInvalidSelectorsAndKeepsUncertainOutcomesReadable(t *te
 		{}, {"selector": nil}, {"selector": fixtures.Object{}},
 		{"selector": fixtures.Object{"ids": nil}},
 		{"selector": fixtures.Object{"id": announced.ID}},
+		{"selector": fixtures.Object{"tags": []string{}}},
+		{"selector": fixtures.Object{"tags": []string{"Validation"}}},
 		{"selector": fixtures.Object{"ids": []string{announced.ID}, "version": nil}},
 		{"selector": fixtures.Object{"ids": []string{announced.ID}, "type": ""}},
 		{"selector": fixtures.Object{"type": string(announced.Type), "version": " "}},

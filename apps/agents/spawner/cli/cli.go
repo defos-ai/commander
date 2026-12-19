@@ -86,7 +86,7 @@ func RunWithOptions(ctx context.Context, args []string, stderr io.Writer, option
 		Logger:            logger,
 		HeartbeatInterval: &configuration.heartbeatInterval,
 		Secrets:           configuration.secrets,
-	}, dependencies.Runtime, dependencies.Resolver, runtimes.RuntimeKind(configuration.runtime))
+	}, dependencies.Runtime, dependencies.Resolver, dependencies.Catalog, runtimes.RuntimeKind(configuration.runtime))
 	if err != nil {
 		return err
 	}
@@ -114,7 +114,7 @@ func selectActions(configuration config, opened *dependencies) ([]action.Executo
 	selected := []action.Executor{}
 	if configuration.actionNames == nil || len(configuration.actionNames) > 0 {
 		var err error
-		selected, err = spawner.NewActions(opened.Runtime, opened.Resolver, runtimes.RuntimeKind(configuration.runtime))
+		selected, err = spawner.NewActions(opened.Runtime, opened.Resolver, opened.Catalog, runtimes.RuntimeKind(configuration.runtime))
 		if err != nil {
 			return nil, err
 		}

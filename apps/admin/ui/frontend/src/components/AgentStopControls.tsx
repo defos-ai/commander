@@ -101,6 +101,7 @@ export function AgentStopControls({ connection, credentials, selectedID, agent, 
       <dl className="agent-stop-selector">{(['type', 'version', 'hostname'] as const).map(key => current.selector[key] && <div key={key}>
         <dt>{t($ => $.agents.stop.filters[key])}</dt><dd><code>{current.selector[key]}</code></dd>
       </div>)}
+      {current.selector.tags && <div><dt>{t($ => $.agents.stop.filters.tags)}</dt><dd>{current.selector.tags.map(tag => <code key={tag}>{tag} </code>)}</dd></div>}
       {current.selector.ids && <div><dt>{t($ => $.agents.stop.filters.ids)}</dt><dd>{current.selector.ids.map(id => <code key={id}>{id} </code>)}</dd></div>}</dl>
       <div role="status">
         {!current.result && !current.error && <p>{t($ => $.agents.stop.submitting)}</p>}
@@ -185,11 +186,12 @@ function FilterStopDialog({ selectedID, submitting, available, onClose, onSubmit
   const identity = useId();
   const [id, setID] = useState(selectedID ?? '');
   const [type, setType] = useState('');
+  const [tag, setTag] = useState('');
   const [version, setVersion] = useState('');
   const [hostname, setHostname] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [invalid, setInvalid] = useState(false);
-  const selector: StopSelector = { ...(id ? { ids: [id] } : {}), ...(type ? { type } : {}), ...(version ? { version } : {}), ...(hostname ? { hostname } : {}) };
+  const selector: StopSelector = { ...(id ? { ids: [id] } : {}), ...(tag ? { tags: [tag] } : {}), ...(type ? { type } : {}), ...(version ? { version } : {}), ...(hostname ? { hostname } : {}) };
   const valid = validStopSelector(selector);
 
   function submit(event: FormEvent) {
@@ -206,6 +208,9 @@ function FilterStopDialog({ selectedID, submitting, available, onClose, onSubmit
       {selectedID === undefined && <>
         <div className="form-field"><label htmlFor={`${identity}-type`}>{t($ => $.agents.stop.filters.type)}</label>
           <input id={`${identity}-type`} value={type} disabled={submitting} autoCapitalize="none" spellCheck={false} onChange={event => { setType(event.target.value); setConfirmed(false); setInvalid(false); }} />
+        </div>
+        <div className="form-field"><label htmlFor={`${identity}-tag`}>{t($ => $.agents.stop.filters.tags)}</label>
+          <input id={`${identity}-tag`} value={tag} disabled={submitting} autoCapitalize="none" spellCheck={false} onChange={event => { setTag(event.target.value); setConfirmed(false); setInvalid(false); }} />
         </div>
         <div className="form-field"><label htmlFor={`${identity}-version`}>{t($ => $.agents.stop.filters.version)}</label>
           <input id={`${identity}-version`} value={version} disabled={submitting} autoCapitalize="none" spellCheck={false} onChange={event => { setVersion(event.target.value); setConfirmed(false); setInvalid(false); }} />

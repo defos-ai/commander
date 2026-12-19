@@ -11,18 +11,25 @@ import (
 // MaxStopSelectorIDs bounds one hand-picked stop request.
 const MaxStopSelectorIDs = 100
 
-// StopSelector filters are exact and intersect; IDs matches any listed agent.
-// A single agent is a one-entry IDs.
+// StopSelector filters are exact and intersect; IDs matches any listed agent,
+// while an agent must carry every listed tag. A single agent is a one-entry IDs.
 type StopSelector struct {
 	IDs      []string  `json:"ids,omitempty"`
+	Tags     []string  `json:"tags,omitempty"`
 	Type     AgentType `json:"type,omitempty"`
 	Version  string    `json:"version,omitempty"`
 	Hostname string    `json:"hostname,omitempty"`
 }
 
 func (selector StopSelector) Validate() error {
-	if selector.IDs == nil && selector.Type == "" && selector.Version == "" && selector.Hostname == "" {
-		return errors.New("agent selector requires ids, type, version or hostname")
+	if selector.IDs == nil && selector.Tags == nil && selector.Type == "" && selector.Version == "" && selector.Hostname == "" {
+		return errors.New("agent selector requires ids, tags, type, version or hostname")
+	}
+	if selector.Tags != nil && len(selector.Tags) == 0 {
+		return errors.New("agent selector tags must list at least one tag")
+	}
+	if err := ValidateTags(selector.Tags); err != nil {
+		return err
 	}
 	if err := selector.validateIDs(); err != nil {
 		return err
@@ -58,9 +65,19 @@ func (selector StopSelector) validateIDs() error {
 
 func (selector StopSelector) Matches(agent Agent) bool {
 	return (selector.IDs == nil || slices.Contains(selector.IDs, agent.ID)) &&
+		hasTags(agent.Tags, selector.Tags) &&
 		(selector.Type == "" || selector.Type == agent.Type) &&
 		(selector.Version == "" || selector.Version == agent.Version) &&
 		(selector.Hostname == "" || selector.Hostname == agent.Server.Hostname)
+}
+
+func hasTags(agentTags, required []string) bool {
+	for _, tag := range required {
+		if !slices.Contains(agentTags, tag) {
+			return false
+		}
+	}
+	return true
 }
 
 func (selector *StopSelector) UnmarshalJSON(data []byte) error {
@@ -82,12 +99,16 @@ func (selector *StopSelector) UnmarshalJSON(data []byte) error {
 }
 
 func (selector *StopSelector) decodeField(name string, raw json.RawMessage) error {
-	if name == "ids" {
+	if name == "ids" || name == "tags" {
 		var values []string
 		if err := json.Unmarshal(raw, &values); err != nil || values == nil {
-			return errors.New("agent selector ids must be an array of agent IDs")
+			return errors.New("agent selector " + name + " must be an array of strings")
 		}
-		selector.IDs = values
+		if name == "ids" {
+			selector.IDs = values
+		} else {
+			selector.Tags = values
+		}
 		return nil
 	}
 	var value *string

@@ -1,11 +1,16 @@
 # Working on the agent sources
 
+Released clients read `agents.yaml` from `main` with a strict parser. Clients
+before the release that added `tags` reject that key, so add tags to entries only
+after that release is published.
+
 Read the [root guide](../AGENTS.md) and
 [package contract](../docs/agent-packages.md#sources-and-stable-references).
 
 - [`agents.yaml`](agents.yaml) is the official curated discovery source. Keep
   `schema_version: 1` and an `agents` map keyed by aliases. Each entry contains
-  required `description`, `source` and `visibility` fields only. Visibility is
+  required `description`, `source` and `visibility` fields, plus optional `tags`
+  that mirror the agent's declared `AgentConfig.Tags`. Visibility is
   exactly `public` or `private`; builder, spawner, browser and example are public,
   and the other official entries are private. Group public entries first in the
   source file, keeping spawner immediately after builder. The shared
@@ -14,8 +19,9 @@ Read the [root guide](../AGENTS.md) and
 - Visibility describes the GitHub repository; package trust and Docker image
   visibility are separate. Commander client integration owns source lookup and
   passes the selected `source` reference as `spawn-agent`'s `package` input,
-  preserving visibility. Never load the
-  sources in spawner. Private installs use environment `GITHUB_TOKEN` first,
+  preserving visibility. The spawner reads the default source list anonymously
+  only to expand a `spawn-agent` `tag` into one child launch per tagged entry;
+  package launches never consult it. Private installs use environment `GITHUB_TOKEN` first,
   then the shared managed `GITHUB_TOKEN` through the existing
   Playground/Admin exchange. Public or omitted visibility stays anonymous.
   The spawner owns public and private `stable` resolution and saves the exact pin

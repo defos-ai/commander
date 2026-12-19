@@ -11,6 +11,7 @@ type StopAgentsRequest struct {
 
 type StopSelectorRequest struct {
 	IDs      []string `json:"ids,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
 	Type     string   `json:"type,omitempty"`
 	Version  string   `json:"version,omitempty"`
 	Hostname string   `json:"hostname,omitempty"`
@@ -23,9 +24,15 @@ func (selector *StopSelectorRequest) UnmarshalJSON(data []byte) error {
 	}
 	var decoded StopSelectorRequest
 	for name, raw := range fields {
-		if name == "ids" {
-			if err := json.Unmarshal(raw, &decoded.IDs); err != nil || decoded.IDs == nil {
-				return errors.New("selector ids must be an array of agent IDs")
+		if name == "ids" || name == "tags" {
+			var values []string
+			if err := json.Unmarshal(raw, &values); err != nil || values == nil {
+				return errors.New("selector " + name + " must be an array of strings")
+			}
+			if name == "ids" {
+				decoded.IDs = values
+			} else {
+				decoded.Tags = values
 			}
 			continue
 		}

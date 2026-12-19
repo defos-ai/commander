@@ -36,8 +36,10 @@ applies to all domain packages below this directory.
   not proof that external work stopped. `AgentStopRequested` is controller-owned
   status; observations cannot clear it. Flat stop command ID/time retain the
   original identity through retries and inventory expiry until confirmation.
-  `agents.StopSelector` holds nonempty exact IDs/type/version/hostname criteria
-  combined with AND; `IDs` (1-100 unique agent IDs) matches any listed agent.
+  `AgentSnapshot.Tags` are agent-declared groups validated by `ValidateTags`
+  (at most 16 unique agent-type-format names); they select, never authorize.
+  `agents.StopSelector` holds nonempty exact IDs/tags/type/version/hostname
+  criteria combined with AND (all listed tags required); `IDs` (1-100 unique agent IDs) matches any listed agent.
   A single agent is a one-entry `IDs`; there is no `id` field. Controller
   workers own inventory matching. Hostname matches the
   agent's advertised `Server.Hostname` without case folding or DNS resolution;
