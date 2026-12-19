@@ -9,7 +9,7 @@ inputs:
     description: push or resolve
     required: true
   version:
-    description: For resolve, next, latest or vMAJOR.MINOR.PATCH.
+    description: For resolve, empty for the next patch version, or vMAJOR.MINOR.PATCH.
     required: false
     default: ''
   token:

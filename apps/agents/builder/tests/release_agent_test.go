@@ -246,11 +246,11 @@ func TestReleaseAgentGuardsDispatchAndUsesOnlyManagedToken(t *testing.T) {
 				})
 			case "extra workflow input":
 				f.HTTP.Change(func(state *fakes.ReleaseState) {
-					state.Workflow = strings.Replace(state.Workflow, "default: next}", "default: next}\n      request_id: {type: string, required: false}", 1)
+					state.Workflow = strings.Replace(state.Workflow, "version: {type: string, required: false}", "version: {type: string, required: false}\n      request_id: {type: string, required: false}", 1)
 				})
 			case "version default":
 				f.HTTP.Change(func(state *fakes.ReleaseState) {
-					state.Workflow = strings.Replace(state.Workflow, "default: next}", "default: v0.1.0}", 1)
+					state.Workflow = strings.Replace(state.Workflow, "version: {type: string, required: false}", "version: {type: string, required: false, default: v0.1.0}", 1)
 				})
 			case "remote release action":
 				f.HTTP.Change(func(state *fakes.ReleaseState) {

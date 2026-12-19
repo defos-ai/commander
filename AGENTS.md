@@ -50,8 +50,8 @@ The user's current instructions take precedence over repository guidance.
   `docs/releases/next.md` and publish one version across all modules.
 - The version tag is the only source of a release version. `bump-version.yml`
   tags every push to `main` with the next root patch tag; Make release publishes
-  the go.work module tags, so modules only get released versions. `make-release.yml` has exactly one input, `version`,
-  defaulting to `next` (the newest tag plus one patch); for a new version its
+  the go.work module tags, so modules only get released versions. `make-release.yml` has exactly one optional input, `version`,
+  left empty for the newest tag plus one patch; for a new version its
   branch run prepares the notes and internal requirements, commits them on top of
   `main`, tags that commit and dispatches itself on the tag, where `prepare`
   blocks the release without `docs/releases/note-<version>.md`, with unbumped

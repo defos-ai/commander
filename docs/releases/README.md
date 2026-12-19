@@ -52,9 +52,9 @@ The local check does not replace the full CI pipeline. Review the
 ## Publish
 
 1. Open **Actions → Make release** on `main`.
-2. Keep `next`, the newest tag plus one patch, or enter a new
-   `vMAJOR.MINOR.PATCH` for a minor or major release. `latest` or an existing
-   tag re-runs a release already tagged.
+2. Leave **version** empty for the next patch version, or enter a new
+   `vMAJOR.MINOR.PATCH` for a minor or major release. An existing tag re-runs
+   a release already tagged.
 3. Select **Run workflow**. For a new version, it turns `next.md` into
    `note-<version>.md` with `vNEXT` replaced, links it from the
    [version index](#release-notes), sets every internal Commander requirement in

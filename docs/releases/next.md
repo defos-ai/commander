@@ -26,8 +26,8 @@ descriptions of the validation runners, and release from version tags.
   `LocalRuntime`. Actions and providers read it with
   `action.ExecutionFromContext`; key local checkpoints and logs by it.
 - Every push to `main` now gets the next patch tag. **Make release** has one
-  `version` input defaulting to `next`, the newest tag plus one patch; enter a
-  new minor or major version instead, or `latest` to rerun the newest tag. A new
+  optional `version` input: leave it empty for the newest tag plus one patch,
+  enter a new minor or major version, or an existing tag to rerun it. A new
   version is prepared from `docs/releases/next.md`, whose `vNEXT` placeholders
   become the version: it adds the release note and index entry, sets the
   internal `go.mod` requirements, commits and tags `main`, and starts the
@@ -54,9 +54,9 @@ releases; pin released versions only.
   on another commit stops the release and is never moved. The managed
   `GITHUB_TOKEN` now needs **Contents: write** in addition to
   **Actions: write**.
-- Generated agents must keep `make-release.yml` with one `version` input
-  defaulting to `next`, `bump-version.yml`, which tags every push to `main`, and
-  the `version-tags` and `release-version` actions in `.github/actions`
+- Generated agents must keep `make-release.yml` with one optional `version`
+  input with no default, `bump-version.yml`, which tags every push to `main`,
+  and the `version-tags` and `release-version` actions in `.github/actions`
   unmodified. Builder rejects a release whose sources differ, and its release
   fails without the matching `docs/releases/note-<version>.md`.
 - Align Commander module requirements with vNEXT. Existing workspace data and

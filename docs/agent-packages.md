@@ -121,7 +121,7 @@ Existing unstamped binaries remain unreported. See the
 
 The version tag is the release's only version source. The example agent's
 `bump-version.yml` tags every push to `main` with the next patch, and its
-**Make release** has one `version` input defaulting to `next`, the newest tag
+**Make release** has one optional `version` input, left empty for the newest tag
 plus one patch: run from `main`, it turns `docs/releases/next.md` into the
 version's note, commits and tags that on top of `main` and starts the release on
 the tag. The tag run is blocked without

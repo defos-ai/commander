@@ -6,14 +6,14 @@
 #       Tag GITHUB_SHA with the next patch version (v0.1.0 when the repository
 #       has none), or with the version go.work modules already require of each
 #       other when that is newer. Runs on every push to the default branch.
-#   version-tags.sh resolve VERSION
-#       Print the version Make release publishes. "next" is the newest tag plus
-#       one patch (v0.1.0 without tags); a new vMAJOR.MINOR.PATCH must be newer
-#       than every tag. A new version is prepared on GITHUB_SHA, the head of the
-#       default branch: the release commit is created on top of it through the
-#       GitHub API, so it is verified and fails if the branch moved, and the
-#       version tag is created on that commit. "latest" (the newest tag) or an
-#       existing version is released as it is.
+#   version-tags.sh resolve [VERSION]
+#       Print the version Make release publishes. Without VERSION it is the
+#       newest tag plus one patch (v0.1.0 without tags); a new vMAJOR.MINOR.PATCH
+#       must be newer than every tag. A new version is prepared on GITHUB_SHA,
+#       the head of the default branch: the release commit is created on top of
+#       it through the GitHub API, so it is verified and fails if the branch
+#       moved, and the version tag is created on that commit. An existing tag is
+#       released as it is.
 #   version-tags.sh prepare VERSION
 #       Prepare the working tree for VERSION without committing:
 #       docs/releases/next.md becomes note-VERSION.md with every vNEXT replaced,
@@ -240,17 +240,12 @@ resolve() {
     git fetch --quiet --force --tags origin
     latest=$(latest_version)
     case $requested in
-    latest)
-        [[ -n "$latest" ]] || fail 'no version tag exists yet; enter a version'
-        echo "$latest"
-        return
-        ;;
-    next)
+    '')
         if [[ -n "$latest" ]]; then version=$(next_patch "$latest"); else version=v0.1.0; fi
         ;;
     *)
         [[ "$requested" =~ $pattern && "$requested" != v0.0.0 ]] ||
-            fail "version must be next, latest or vMAJOR.MINOR.PATCH: $requested"
+            fail "version must be empty or vMAJOR.MINOR.PATCH: $requested"
         if git rev-parse -q --verify "refs/tags/$requested" > /dev/null; then
             echo "$requested"
             return
@@ -273,12 +268,12 @@ push)
     push_tag
     ;;
 resolve)
-    [[ $# -eq 2 ]] || fail 'usage: version-tags.sh resolve next|latest|vMAJOR.MINOR.PATCH'
-    resolve "$2"
+    [[ $# -le 2 ]] || fail 'usage: version-tags.sh resolve [vMAJOR.MINOR.PATCH]'
+    resolve "${2:-}"
     ;;
 prepare)
     [[ $# -eq 2 && "$2" =~ $pattern ]] || fail 'usage: version-tags.sh prepare vMAJOR.MINOR.PATCH'
     prepare "$2"
     ;;
-*) fail 'usage: version-tags.sh push | resolve next|latest|vMAJOR.MINOR.PATCH | prepare vMAJOR.MINOR.PATCH' ;;
+*) fail 'usage: version-tags.sh push | resolve [vMAJOR.MINOR.PATCH] | prepare vMAJOR.MINOR.PATCH' ;;
 esac

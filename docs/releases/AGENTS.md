@@ -16,9 +16,9 @@ and `note-vX.Y.Z.md` files own versioned notes.
 - [Release readiness](../../.github/tests/release_test.go) validates the matching
   version file before publication. Never substitute the README index for that file.
 - The version tag is the only source of a release version. Every push to `main`
-  gets the next patch tag; Make release has one `version` input defaulting to
-  `next`, prepares and tags a new version on top of `main`, and publishes only
-  from its run on the version tag. Its `prepare` job
+  gets the next patch tag; Make release has one optional `version` input (empty
+  for that next patch), prepares and tags a new version on top of `main`, and
+  publishes only from its run on the version tag. Its `prepare` job
   blocks the release without the note, with any internal `go.mod` requirement
   on another version, or with a module tag on another commit; it publishes the module tags. Only this
   directory, `go.mod`/`go.sum` and `go.work(.sum)` may name the version; keep

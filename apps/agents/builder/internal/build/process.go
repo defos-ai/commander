@@ -76,7 +76,7 @@ sync with the registered agent and actions. Preserve the release helper's
 metadata/manifest commands and release workflows; render agent.yaml through the
 framework/agent/manifest package. The generated
 manifest must describe the agent's responsibilities and action names/descriptions.
-Preserve make-release.yml's single version input (default next), version run-name,
+Preserve make-release.yml's single optional version input (no default), version run-name,
 branch-only resolve job, tag-only prepare job whose first step is Verify release tag,
 the local release-version source check and prepare dependencies. Keep
 bump-version.yml, which tags every push to main, and keep the release actions in
