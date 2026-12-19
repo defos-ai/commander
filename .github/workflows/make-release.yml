@@ -27,6 +27,8 @@ jobs:
     permissions:
       contents: write
       actions: write
+      # main is protected: the release commit is merged through a pull request.
+      pull-requests: write
     steps:
       - name: Verify release tag
         env:

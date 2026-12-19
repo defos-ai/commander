@@ -162,19 +162,34 @@ prepare() {
 
 # Commit the prepared tree on top of GITHUB_SHA and tag it. GitHub creates the
 # commit (verified) and refuses it if the branch no longer points at
-# GITHUB_SHA. VERSION_TAGS_GIT_COMMIT=1 commits and pushes with git instead,
-# for tests.
+# GITHUB_SHA. A protected branch (one that requires reviews) does not take the
+# commit directly: it goes to a new release/<version> branch, is tagged and
+# released from there, and a pull request into the branch is opened to merge
+# it with a merge commit. VERSION_TAGS_GIT_COMMIT=1 commits and pushes with git
+# instead, for tests, and VERSION_TAGS_PROTECTED=1 then simulates protection.
 release_commit() {
-    local version=$1 base=${GITHUB_SHA:?} branch=${GITHUB_REF_NAME:-main} commit
+    local version=$1 base=${GITHUB_SHA:?} branch=${GITHUB_REF_NAME:-main} commit target protected
     [[ "$(git rev-parse HEAD)" == "$base" ]] || fail "the checkout is not GITHUB_SHA"
     git add -A
     if [[ "${VERSION_TAGS_GIT_COMMIT:-}" == 1 ]]; then
         git commit -q -m "Release $version"
-        git push -q origin "HEAD:refs/heads/$branch" || fail "$branch moved; run Make release again"
+        if [[ "${VERSION_TAGS_PROTECTED:-}" == 1 ]]; then
+            git push -q origin "HEAD:refs/heads/release/$version" || fail "release/$version already exists"
+        else
+            git push -q origin "HEAD:refs/heads/$branch" || fail "$branch moved; run Make release again"
+        fi
         create_tags "$version" "$(git rev-parse HEAD)"
         return
     fi
     local repository=${GITHUB_REPOSITORY:?} payload status path
+    protected=$(gh api "repos/$repository/branches/$branch" --jq 'if .protected then 1 else 0 end') ||
+        fail "could not read $branch"
+    target=$branch
+    if [[ "$protected" == 1 ]]; then
+        target=release/$version
+        gh api "repos/$repository/git/refs" -f "ref=refs/heads/$target" -f "sha=$base" > /dev/null ||
+            fail "could not create $target; delete it if an earlier release attempt left it"
+    fi
     payload=$(mktemp)
     {
         echo '{"additions":['
@@ -194,7 +209,7 @@ release_commit() {
             jq -n --arg path "$path" '{path: $path}'
         done < <(git diff --cached --no-renames --name-status)
         echo ']}'
-    } | jq --arg repository "$repository" --arg branch "$branch" --arg base "$base" --arg headline "Release $version" '{
+    } | jq --arg repository "$repository" --arg branch "$target" --arg base "$base" --arg headline "Release $version" '{
         query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
         variables: {input: {
             branch: {repositoryNameWithOwner: $repository, branchName: $branch},
@@ -204,12 +219,20 @@ release_commit() {
         }}
     }' > "$payload"
     commit=$(gh api graphql --input "$payload" --jq '.data.createCommitOnBranch.commit.oid') ||
-        fail "could not commit the release to $branch; if it moved, run Make release again"
+        fail "could not commit the release to $target; if it moved, run Make release again"
     rm -f "$payload"
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "GitHub returned no release commit"
     gh api "repos/$repository/git/refs" -f "ref=refs/tags/$version" -f "sha=$commit" > /dev/null ||
         fail "could not tag $commit as $version"
     echo "Release commit $commit tagged $version." >&2
+    [[ "$protected" == 1 ]] || return 0
+    local body="Make release prepared and tagged $version on this branch because $branch is protected. Merge with a merge commit, not squash or rebase, so the tagged release commit stays in $branch's history."
+    if gh pr create -R "$repository" --base "$branch" --head "$target" --title "Release $version" --body "$body" >&2; then
+        return 0
+    fi
+    echo "version-tags: open a pull request from $target into $branch: https://github.com/$repository/compare/$branch...$target" >&2
+    [[ -z "${GITHUB_STEP_SUMMARY:-}" ]] ||
+        echo "Merge [$target](https://github.com/$repository/compare/$branch...$target) into $branch with a merge commit." >> "$GITHUB_STEP_SUMMARY"
 }
 
 resolve() {

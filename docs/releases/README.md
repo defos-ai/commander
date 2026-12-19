@@ -58,12 +58,17 @@ The local check does not replace the full CI pipeline. Review the
 3. Select **Run workflow**. For a new version, it turns `next.md` into
    `note-<version>.md` with `vNEXT` replaced, links it from the
    [version index](#release-notes), sets every internal Commander requirement in
-   each `go.mod` to the version, and has GitHub commit that as a verified commit
-   on top of the `main` commit the run started from (refused if `main` moved
-   meanwhile). It tags that commit and starts a second **Make release** run on
-   the tag; that run validates, builds and publishes.
+   each `go.mod` and `go.work` to the version, and has GitHub commit that as a
+   verified commit on top of the `main` commit the run started from. Because
+   `main` requires a review, the commit goes to a new `release/<version>`
+   branch. It tags that commit, starts a second **Make release** run on the
+   tag, which validates, builds and publishes, and opens a **Release
+   <version>** pull request into `main`.
 4. Wait for validation, native builds, images and release assets to complete.
 5. Confirm the root release is **Latest** and the expected images have `stable` tags.
+6. Merge the **Release <version>** pull request with a merge commit, not squash
+   or rebase, so the tagged release commit is part of `main`. Until then
+   `next.md` is still on `main`; don't start another release before merging.
 
 The tag run fails before building when `docs/releases/note-<version>.md` is
 missing, a `go.mod` requires another Commander version, a module tag already
