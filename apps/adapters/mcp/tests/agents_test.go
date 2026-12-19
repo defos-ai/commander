@@ -118,7 +118,8 @@ func TestAgentsAndActions(t *testing.T) {
 		Errors []agents.StopError `json:"errors"`
 	}
 	a.Call("stop_agent", fixtures.Object{"selector": fixtures.Object{"ids": []string{detail.ID}, "type": "spawner-agent"}}, &stopped)
-	if stopped.Agents == nil || len(stopped.Agents) != 0 || len(stopped.Errors) != 0 {
+	if stopped.Agents == nil || len(stopped.Agents) != 0 || len(stopped.Errors) != 1 ||
+		stopped.Errors[0] != (agents.StopError{ID: detail.ID, Error: "agent_not_matched"}) {
 		t.Fatalf("stop selector did not intersect the example ID with the different agent type: %+v", stopped)
 	}
 	var unchanged agents.Agent
