@@ -45,7 +45,7 @@ func NewRelease(t *testing.T) *Release {
 	t.Cleanup(cancel)
 	ctx = action.WithExecution(ctx, action.Execution{CommandID: command.ID})
 	ctx = action.WithSecrets(action.WithCheckpoints(ctx, journal), fakes.PublicationSecrets(PublicationToken))
-	httpFixture := fakes.NewReleaseHTTP(t, command.ID, fakes.ReleaseConfig{
+	httpFixture := fakes.NewReleaseHTTP(t, fakes.ReleaseConfig{
 		Token: PublicationToken, Repository: PublicationRepository, Commit: ReleaseCommit,
 		Version: ReleaseVersion, AgentType: ReleaseAgentType, RunID: ReleaseRunID, Workflow: ReleaseWorkflow,
 	})

@@ -23,7 +23,8 @@ type ReleaseState struct {
 	Workflow                 string
 	Assets                   []map[string]any
 	Manifest                 []byte
-	RequestID                string
+	TagMissing, Dispatched   bool
+	ResolveRun               bool
 	OnRunRead                func()
 }
 
@@ -35,13 +36,13 @@ type ReleaseConfig struct {
 type ReleaseHTTP struct {
 	config                            ReleaseConfig
 	t                                 *testing.T
-	commandID                         string
 	state                             ReleaseState
 	requests, dispatches, cdnRequests int
+	tagCreates                        int
 }
 
-func NewReleaseHTTP(t *testing.T, commandID string, config ReleaseConfig) *ReleaseHTTP {
-	f := &ReleaseHTTP{t: t, commandID: commandID, config: config, state: ReleaseState{
+func NewReleaseHTTP(t *testing.T, config ReleaseConfig) *ReleaseHTTP {
+	f := &ReleaseHTTP{t: t, config: config, state: ReleaseState{
 		Status: "queued", HeadSHA: config.Commit, BranchSHA: config.Commit,
 		TagSHA: config.Commit, TitleVersion: config.Version, Workflow: config.Workflow,
 	}}
@@ -69,6 +70,7 @@ func (f *ReleaseHTTP) Change(change func(*ReleaseState)) {
 func (f *ReleaseHTTP) RequestCount() int    { return f.requests }
 func (f *ReleaseHTTP) DispatchCount() int   { return f.dispatches }
 func (f *ReleaseHTTP) CDNRequestCount() int { return f.cdnRequests }
+func (f *ReleaseHTTP) TagCreateCount() int  { return f.tagCreates }
 
 func (f *ReleaseHTTP) RoundTrip(request *http.Request) (*http.Response, error) {
 	f.t.Helper()
@@ -107,12 +109,15 @@ func (f *ReleaseHTTP) RoundTrip(request *http.Request) (*http.Response, error) {
 			Ref    string            `json:"ref"`
 			Inputs map[string]string `json:"inputs"`
 		}
-		if err := json.NewDecoder(request.Body).Decode(&input); err != nil || input.Ref != "main" || input.Inputs["version"] != f.config.Version || input.Inputs["expected_commit"] != f.config.Commit || input.Inputs["request_id"] != f.commandID || len(input.Inputs) != 3 {
-			f.t.Errorf("release dispatch must target the source commit and execution: %+v %v", input, err)
+		if err := json.NewDecoder(request.Body).Decode(&input); err != nil || input.Ref != f.config.Version || input.Inputs["version"] != f.config.Version || len(input.Inputs) != 1 {
+			f.t.Errorf("release dispatch must run on the version tag with only the version input: %+v %v", input, err)
 			return nil, errors.New("unexpected workflow dispatch")
 		}
+		if f.state.TagMissing || f.state.TagSHA != f.config.Commit {
+			f.t.Error("release dispatched before its version tag pinned the source commit")
+		}
 		f.dispatches++
-		f.state.RequestID = input.Inputs["request_id"]
+		f.state.Dispatched = true
 		if f.state.LostDispatchAck {
 			return nil, errors.New("dispatch response lost: " + f.config.Token)
 		}
@@ -127,14 +132,33 @@ func (f *ReleaseHTTP) RoundTrip(request *http.Request) (*http.Response, error) {
 			f.t.Error("uncertain dispatch recovery must restrict the workflow event")
 		}
 		var runs []any
-		if f.state.RequestID != "" && !f.state.HideRun {
-			runs = []any{f.run()}
+		if f.state.ResolveRun {
+			// A manual Make release on main resolving the same version.
+			resolve := f.run()
+			resolve["id"], resolve["head_branch"], resolve["status"] = f.config.RunID+1, "main", "completed"
+			runs = append(runs, resolve)
+		}
+		if f.state.Dispatched && !f.state.HideRun {
+			runs = append(runs, f.run())
 		}
 		body = map[string]any{"total_count": len(runs), "workflow_runs": runs}
 	case "GET /repos/" + f.config.Repository + "/releases/tags/" + f.config.Version:
 		body = map[string]any{"id": 61, "tag_name": f.config.Version, "draft": f.state.Draft, "prerelease": false, "published_at": "2026-10-21T12:00:00Z", "assets": f.state.Assets, "html_url": "https://untrusted.invalid/release"}
 	case "GET /repos/" + f.config.Repository + "/git/ref/tags/" + f.config.Version:
+		if f.state.TagMissing {
+			status, body = http.StatusNotFound, map[string]any{"message": "Not Found"}
+			break
+		}
 		body = map[string]any{"ref": "refs/tags/" + f.config.Version, "object": map[string]any{"type": "commit", "sha": f.state.TagSHA}}
+	case "POST /repos/" + f.config.Repository + "/git/refs":
+		var input struct{ Ref, SHA string }
+		if err := json.NewDecoder(request.Body).Decode(&input); err != nil || input.Ref != "refs/tags/"+f.config.Version || input.SHA != f.config.Commit || !f.state.TagMissing {
+			f.t.Errorf("release tag must be created only when missing, on the source commit: %+v %v", input, err)
+			return nil, errors.New("unexpected tag creation")
+		}
+		f.tagCreates++
+		f.state.TagMissing, f.state.TagSHA = false, input.SHA
+		status, body = http.StatusCreated, map[string]any{"ref": input.Ref, "object": map[string]any{"type": "commit", "sha": input.SHA}}
 	case "GET /repos/" + f.config.Repository + "/releases/assets/100":
 		if request.Header.Get("Accept") != "application/octet-stream" {
 			f.t.Error("release manifest must use the fixed release asset endpoint")
@@ -156,9 +180,5 @@ func (f *ReleaseHTTP) repository() map[string]any {
 }
 
 func (f *ReleaseHTTP) run() map[string]any {
-	requestID := f.state.RequestID
-	if requestID == "" {
-		requestID = f.commandID
-	}
-	return map[string]any{"id": f.config.RunID, "workflow_id": 72, "event": "workflow_dispatch", "path": ".github/workflows/make-release.yml", "head_branch": "main", "head_sha": f.state.HeadSHA, "display_title": "Release agent " + f.state.TitleVersion + " " + requestID, "status": f.state.Status, "conclusion": f.state.Conclusion, "repository": f.repository(), "html_url": "https://untrusted.invalid/run"}
+	return map[string]any{"id": f.config.RunID, "workflow_id": 72, "event": "workflow_dispatch", "path": ".github/workflows/make-release.yml", "head_branch": f.state.TitleVersion, "head_sha": f.state.HeadSHA, "display_title": "Release agent " + f.state.TitleVersion, "status": f.state.Status, "conclusion": f.state.Conclusion, "repository": f.repository(), "html_url": "https://untrusted.invalid/run"}
 }

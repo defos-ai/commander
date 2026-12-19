@@ -119,6 +119,16 @@ into native and Docker builds; embedded agents retain their own package version.
 Existing unstamped binaries remain unreported. See the
 [agent build contract](../apps/agents/AGENTS.md#package-contract) when adopting it.
 
+The version tag is the release's only version source. The example agent's
+`bump-version.yml` tags every push to `main` with the next patch, and its
+**Make release** has one `version` input defaulting to `latest`: run from `main`,
+it resolves (and for a new minor or major version, creates) the tag and starts
+the release on that tag. The tag run is blocked without
+`docs/releases/note-<version>.md`, and the built binaries, `agent.yaml` and
+image label must carry the version. Both use the pinned
+[defos-ai/gh-actions](https://github.com/defos-ai/gh-actions) actions; Builder's
+`release-agent` tags the approved commit and dispatches the same workflow on it.
+
 Build, test and generate metadata from the same revision. Keep the release as a
 draft until all assets are uploaded. For Commander's built-in packages, follow
 [the release checklist](releases/README.md#agent-packages).
@@ -131,7 +141,7 @@ use a module-prefixed tag. Both publish an asset named `agent.yaml`:
 | Package reference | GitHub release tag |
 | --- | --- |
 | `github.com/defos-ai/commander-web-agent@v0.2.0` | `v0.2.0` |
-| `github.com/defos-ai/commander/apps/agents/builder@v0.11.0` | `apps/agents/builder/v0.11.0` |
+| `github.com/defos-ai/commander/apps/agents/builder@vX.Y.Z` | `apps/agents/builder/vX.Y.Z` |
 
 Module `@stable` references use the repository's root Latest version to choose the
 corresponding module release. Publication is required; a version in `go.mod` or

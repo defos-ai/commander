@@ -34,13 +34,14 @@ func generatedBuild(t *testing.T, config *fakes.GitConfig) {
 	config.RealGo, config.ModuleCache, config.GoCache = tool, paths["GOMODCACHE"], paths["GOCACHE"]
 	config.BuildSource = t.TempDir()
 	for name, data := range map[string]string{
-		"go.mod":   "module example.invalid/workspace-demo-agent\n\ngo 1.26.7\n\nrequire github.com/defos-ai/commander/framework v0.11.0\n",
+		"go.mod":   "module example.invalid/workspace-demo-agent\n\ngo 1.26.7\n\nrequire github.com/defos-ai/commander/framework v0.0.0-00010101000000-000000000000\n",
 		"agent.go": generatedAgent, "agent_test.go": generatedAgentTest,
 		"cmd/main.go": "package main\nimport generated \"example.invalid/workspace-demo-agent\"\nfunc main() { _ = generated.AgentType }\n",
 		"LICENSE":     "Synthetic local build fixture.\n", "AGENTS.md": "Local agent fixture for the Builder serving flow.\n",
 		"docker/Dockerfile":                  "FROM scratch\n",
 		".github/scripts/release.go":         generatedRelease,
 		".github/workflows/make-release.yml": ReleaseWorkflow,
+		".github/workflows/bump-version.yml": BumpWorkflow,
 		".github/workflows/test.yml":         "name: Local fixture test\n", ".github/workflows/build-binaries.yml": "name: Local fixture binaries\n",
 		".github/workflows/push.yml": "name: Local fixture image\n", ".github/workflows/push-stable.yml": "name: Local fixture stable\n",
 	} {

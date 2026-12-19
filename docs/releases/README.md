@@ -1,10 +1,9 @@
 # Release Commander
 
-Use one stable `v0.X.Y` or `v1.X.Y` version for Commander and every module in
-[go.work](../../go.work). The prepared version is `v0.11.0`; the examples below use it.
-
-Read the [v0.11.0 notes](note-v0.11.0.md) for Commander and standalone
-agent changes, or choose an earlier version below.
+Commander and every module in [go.work](../../go.work) share one stable
+`v0.X.Y` or `v1.X.Y` version. The version tag is its only source: every push
+to `main` gets the next patch tag (`vX.Y.Z` plus `<module-directory>/vX.Y.Z`
+for each module), and **Make release** publishes a tagged version.
 
 ## Release notes
 
@@ -28,34 +27,53 @@ agent changes, or choose an earlier version below.
 
 ## Prepare and validate
 
-1. Update every internal Commander requirement in each `go.mod`, including
-   indirect dependencies, and the matching local mappings in `go.work`. Add
-   `docs/releases/note-<version>.md` with `## Commander <version>`,
+A release is blocked unless its tagged commit already carries the release note
+and bumped modules, so prepare them in the commit that will get the tag:
+
+1. Choose the version: the next patch after the newest tag, or a new minor or
+   major version.
+2. Set every internal Commander requirement in each `go.mod`, including
+   indirect dependencies, and the matching local mappings in `go.work` to it.
+3. Add `docs/releases/note-<version>.md` with `## Commander <version>`,
    `## Commander builder agent <version>` and `## Commander spawner agent <version>`
    sections. Include upgrade requirements for saved state and external agents;
    each section becomes that package's release description. Link the file from
    the [version index](#release-notes).
-2. Review and commit the changes before publishing.
-3. Run **Release readiness tests** in GitHub Actions with that version for validation without
-   publication. For the local module readiness check, run:
+4. Do not write the version anywhere else; docs use `vX.Y.Z` placeholders.
+5. Run **Release readiness tests** in GitHub Actions with that version for
+   validation without publication, or the local module check with `vX.Y.Z`
+   replaced:
 
 ```sh
-RELEASE_VERSION=v0.11.0 go test -count=1 -failfast -timeout=10m -v ./.github/tests/release_test.go
+RELEASE_VERSION=vX.Y.Z go test -count=1 -failfast -timeout=10m -v ./.github/tests/release_test.go
 ```
 
 The local check does not replace the full CI pipeline. Review the
 [Release readiness tests](../../.github/workflows/test-release.yml) for the required suites.
 
+Merge that commit to `main`. For a patch version, its push gets the version tag.
+
 ## Publish
 
-1. Open **Actions → Make release** on the default branch.
-2. Enter the prepared version and select **Run workflow**.
-3. Wait for validation, native builds, tags, images and release assets to complete.
-4. Confirm the root release is **Latest** and the expected images have `stable` tags.
+1. Open **Actions → Make release** on `main`.
+2. Keep `latest` to release the newest tag, or enter a new minor or major
+   version: Make release tags `main` with it first. An existing older tag
+   re-runs that release.
+3. Select **Run workflow**. It starts a second **Make release** run on the
+   version tag; that run validates, builds and publishes.
+4. Wait for validation, native builds, images and release assets to complete.
+5. Confirm the root release is **Latest** and the expected images have `stable` tags.
 
-[Make release](../../.github/workflows/make-release.yml) publishes the root tag and
-`<module-directory>/<version>` tags from the same tested commit. Do not create tags
-manually or trigger individual publishing workflows.
+The tag run fails before building when `docs/releases/note-<version>.md` is
+missing, a `go.mod` requires another Commander version, a module tag is missing
+or on another commit, a workflow input defaults to a version, or the version is
+written outside `docs/releases/`, `go.mod`, `go.sum` and `go.work`. Fix it in a
+new commit and release that commit's version; tags never move.
+
+[Bump version](../../.github/workflows/bump-version.yml) and Make release use the
+shared [defos-ai/gh-actions](https://github.com/defos-ai/gh-actions) version-tags and
+release-version actions. Do not create tags manually or trigger individual
+publishing workflows.
 
 ### If a job fails
 
@@ -92,8 +110,8 @@ The publication workflow also creates separate builder and spawner package relea
 
 | Package reference | Release tag |
 | --- | --- |
-| `github.com/defos-ai/commander/apps/agents/builder@v0.11.0` | `apps/agents/builder/v0.11.0` |
-| `github.com/defos-ai/commander/apps/agents/spawner@v0.11.0` | `apps/agents/spawner/v0.11.0` |
+| `github.com/defos-ai/commander/apps/agents/builder@vX.Y.Z` | `apps/agents/builder/vX.Y.Z` |
+| `github.com/defos-ai/commander/apps/agents/spawner@vX.Y.Z` | `apps/agents/spawner/vX.Y.Z` |
 
 Each contains its six native binaries, `agent.yaml`, `LICENSE` and `checksums.txt`.
 Both support Docker on `linux/amd64`. These references become installable after

@@ -5,42 +5,102 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Shared stable v0 or v1 version
+        description: Version to release. latest is the newest version tag; a new vMAJOR.MINOR.PATCH tags the default branch first.
         type: string
         required: true
-        default: v0.11.0
+        default: latest
 
 permissions:
   contents: read
 
 concurrency:
-  group: commander-release
+  group: commander-release-${{ github.ref_type }}
   cancel-in-progress: false
 
 jobs:
+  # Run from the default branch, Make release resolves the version, tags a new
+  # one, and starts the release on that tag. Releases only run on version tags.
+  resolve:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Verify release tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: test "$GITHUB_REF" = "refs/tags/$VERSION"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - id: version
+        uses: defos-ai/gh-actions/version-tags@v0.1.0
+        with:
+          command: resolve
+          version: ${{ inputs.version }}
+      - name: Start the release on its tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh workflow run make-release.yml --ref "$VERSION" -f version="$VERSION"
+          echo "Started the $VERSION release on its tag." >> "$GITHUB_STEP_SUMMARY"
+
+  # Blocks the release unless the tagged commit carries its release note, every
+  # Commander module requirement is bumped and every module tag is on it.
+  prepare:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify release tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: test "$GITHUB_REF" = "refs/tags/$VERSION"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: defos-ai/gh-actions/release-version@v0.1.0
+        with:
+          command: source
+          version: ${{ inputs.version }}
+      - name: Validate release notes
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          for title in "Commander" "Commander builder agent" "Commander spawner agent"; do
+            bash .github/scripts/release-notes.sh "docs/releases/note-$VERSION.md" "$title $VERSION" > /dev/null
+          done
+
   test:
+    needs: prepare
     uses: ./.github/workflows/test-release.yml
     with:
       version: ${{ inputs.version }}
 
   binaries:
-    needs: test
+    needs: [prepare, test]
     uses: ./.github/workflows/build-binaries.yml
     with:
       version: ${{ inputs.version }}
 
   publish:
     name: Tag all modules
-    needs: [test, binaries]
+    needs: [prepare, test, binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      - name: Require the default branch
+      - name: Verify release tag
         env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+          VERSION: ${{ inputs.version }}
+        run: test "$GITHUB_REF" = "refs/tags/$VERSION"
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -61,12 +121,24 @@ jobs:
             tags+=("${directory#./}/$VERSION")
           done <<< "$modules"
 
+          # Bump version or Make release usually created these tags already.
+          # Accept tags on this commit, add missing ones, never move any.
+          git fetch --quiet --force --tags origin
           refs=()
           for tag in "${tags[@]}"; do
+            if existing=$(git rev-parse -q --verify "refs/tags/$tag^{commit}"); then
+              if [[ "$existing" != "$GITHUB_SHA" ]]; then
+                echo "Tag $tag points at $existing, not $GITHUB_SHA; refusing to move it." >&2
+                exit 1
+              fi
+              continue
+            fi
             git tag "$tag" "$GITHUB_SHA"
             refs+=("refs/tags/$tag:refs/tags/$tag")
           done
-          git push --atomic origin "${refs[@]}"
+          if (( ${#refs[@]} > 0 )); then
+            git push --atomic origin "${refs[@]}"
+          fi
 
   api:
     needs: publish

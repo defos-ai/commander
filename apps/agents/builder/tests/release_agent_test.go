@@ -78,6 +78,26 @@ func TestReleaseAgentReturnsPinnedPackageOnlyAfterVerifiedPublication(t *testing
 	}
 }
 
+func TestReleaseAgentPinsVersionTagBeforeDispatch(t *testing.T) {
+	for _, scenario := range []string{"tag missing", "tag already on commit"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := fixtures.NewRelease(t)
+			f.HTTP.Change(func(state *fakes.ReleaseState) {
+				state.TagMissing = scenario == "tag missing"
+			})
+
+			_, output, err := f.Execute(t)
+
+			if err != nil || output.Status != "pending" || f.HTTP.DispatchCount() != 1 {
+				t.Fatalf("release did not start on its version tag: %+v %v", output, err)
+			}
+			if want := map[bool]int{true: 1, false: 0}[scenario == "tag missing"]; f.HTTP.TagCreateCount() != want {
+				t.Fatalf("created %d version tags; want %d", f.HTTP.TagCreateCount(), want)
+			}
+		})
+	}
+}
+
 func TestReleaseAgentReconcilesDispatchWithoutRepeatingIt(t *testing.T) {
 	for _, scenario := range []string{"dispatch acknowledgement lost", "dispatch accepted but not yet listed", "run checkpoint acknowledgement lost"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -86,6 +106,8 @@ func TestReleaseAgentReconcilesDispatchWithoutRepeatingIt(t *testing.T) {
 				f.HTTP.Change(func(state *fakes.ReleaseState) {
 					state.LostDispatchAck = true
 					state.HideRun = scenario == "dispatch accepted but not yet listed"
+					// A branch run resolving the same version is not the release run.
+					state.ResolveRun = true
 				})
 			} else {
 				f.Checkpoints.SetAfterSave(func(name string) error {
@@ -199,7 +221,7 @@ func TestReleaseAgentWithholdsPackageForFailedOrUnverifiedRelease(t *testing.T) 
 }
 
 func TestReleaseAgentGuardsDispatchAndUsesOnlyManagedToken(t *testing.T) {
-	for _, scenario := range []string{"missing managed token", "missing execution", "invalid repository", "moving default branch", "workflow guard missing", "cancelled"} {
+	for _, scenario := range []string{"missing managed token", "missing execution", "invalid repository", "moving default branch", "workflow guard missing", "legacy request inputs", "extra workflow input", "version default", "unpinned shared action", "prepare runs on branches", "job waits for resolve", "version tag targets different commit", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := fixtures.NewRelease(t)
 			t.Setenv("GITHUB_TOKEN", "ambient-token-must-not-enable-release")
@@ -216,7 +238,35 @@ func TestReleaseAgentGuardsDispatchAndUsesOnlyManagedToken(t *testing.T) {
 				})
 			case "workflow guard missing":
 				f.HTTP.Change(func(state *fakes.ReleaseState) {
-					state.Workflow = strings.ReplaceAll(state.Workflow, `test "$GITHUB_SHA" = "$EXPECTED_COMMIT"`, "echo skipped")
+					state.Workflow = strings.ReplaceAll(state.Workflow, `test "$GITHUB_REF" = "refs/tags/$VERSION"`, "echo skipped")
+				})
+			case "legacy request inputs":
+				f.HTTP.Change(func(state *fakes.ReleaseState) {
+					state.Workflow = fixtures.LegacyReleaseWorkflow
+				})
+			case "extra workflow input":
+				f.HTTP.Change(func(state *fakes.ReleaseState) {
+					state.Workflow = strings.Replace(state.Workflow, "default: latest}", "default: latest}\n      request_id: {type: string, required: false}", 1)
+				})
+			case "version default":
+				f.HTTP.Change(func(state *fakes.ReleaseState) {
+					state.Workflow = strings.Replace(state.Workflow, "default: latest}", "default: v0.1.0}", 1)
+				})
+			case "unpinned shared action":
+				f.HTTP.Change(func(state *fakes.ReleaseState) {
+					state.Workflow = strings.Replace(state.Workflow, "release-version@v0.1.0", "release-version@main", 1)
+				})
+			case "prepare runs on branches":
+				f.HTTP.Change(func(state *fakes.ReleaseState) {
+					state.Workflow = strings.Replace(state.Workflow, "if: github.ref_type == 'tag'", "if: always()", 1)
+				})
+			case "job waits for resolve":
+				f.HTTP.Change(func(state *fakes.ReleaseState) {
+					state.Workflow = strings.Replace(state.Workflow, "needs: [prepare, tests]", "needs: [resolve, tests]", 1)
+				})
+			case "version tag targets different commit":
+				f.HTTP.Change(func(state *fakes.ReleaseState) {
+					state.TagSHA = strings.Repeat("b", 40)
 				})
 			case "cancelled":
 				ctx, cancel := context.WithCancel(f.Ctx)

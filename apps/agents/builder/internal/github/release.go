@@ -131,18 +131,54 @@ func (c Client) VerifyWorkflow(ctx context.Context, repository, commit string) e
 	return releaseworkflow.Validate(data)
 }
 
-func (c Client) DispatchRelease(ctx context.Context, repository, branch, version, commit, requestID string) (int64, error) {
+// EnsureReleaseTag makes the version tag name the reviewed commit. A missing
+// tag is created as a lightweight ref; an existing one must already resolve to
+// commit. Tags are never moved. The commit may carry other version tags, such
+// as the one its bump-version workflow created.
+func (c Client) EnsureReleaseTag(ctx context.Context, repository, version, commit string) error {
+	path, err := repositoryPath(repository)
+	if err != nil {
+		return err
+	}
+	if !manifest.ValidVersion(version) || !validCommit(commit) {
+		return errors.New("release tag requires a stable version and exact commit")
+	}
+	err = c.verifyReleaseTag(ctx, path, version, commit)
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	body := gitReference{Ref: "refs/tags/" + version, Object: gitObject{SHA: commit}}
+	var created gitReference
+	if err := c.request(ctx, http.MethodPost, path+"/git/refs", struct {
+		Ref string `json:"ref"`
+		SHA string `json:"sha"`
+	}{Ref: body.Ref, SHA: commit}, &created); err != nil {
+		// A concurrent creator may have won; accept only its exact target.
+		if verifyErr := c.verifyReleaseTag(ctx, path, version, commit); verifyErr == nil {
+			return nil
+		}
+		return err
+	}
+	if created.Ref != body.Ref || created.Object.Type != "commit" || created.Object.SHA != commit {
+		return errors.New("GitHub created an unexpected release tag")
+	}
+	return nil
+}
+
+// DispatchRelease starts make-release.yml on the version tag with the single
+// version input. EnsureReleaseTag must pin the tag to the reviewed commit first.
+func (c Client) DispatchRelease(ctx context.Context, repository, version string) (int64, error) {
 	path, err := repositoryPath(repository)
 	if err != nil {
 		return 0, err
 	}
-	if !validBranch(branch) || !manifest.ValidVersion(version) || !validCommit(commit) || !id.Valid(requestID) {
-		return 0, errors.New("release dispatch requires a branch, stable version, exact commit and execution request ID")
+	if !manifest.ValidVersion(version) {
+		return 0, errors.New("release dispatch requires a stable version")
 	}
 	body := struct {
 		Ref    string            `json:"ref"`
 		Inputs map[string]string `json:"inputs"`
-	}{Ref: branch, Inputs: map[string]string{"version": version, "expected_commit": commit, "request_id": requestID}}
+	}{Ref: version, Inputs: map[string]string{"version": version}}
 	var result struct {
 		ID int64 `json:"workflow_run_id"`
 	}
@@ -175,14 +211,15 @@ func (c Client) GetWorkflowRun(ctx context.Context, repository string, runID int
 }
 
 // FindReleaseRun reconciles a dispatch whose response or checkpoint acknowledgement
-// was lost. A missing match is not permission to repeat the dispatch.
-func (c Client) FindReleaseRun(ctx context.Context, repository, commit, version, requestID string) (int64, error) {
+// was lost. The version tag pins the commit, so version and commit identify the
+// release. A missing match is not permission to repeat the dispatch.
+func (c Client) FindReleaseRun(ctx context.Context, repository, commit, version string) (int64, error) {
 	path, err := repositoryPath(repository)
 	if err != nil {
 		return 0, err
 	}
-	if !validCommit(commit) || !manifest.ValidVersion(version) || !id.Valid(requestID) {
-		return 0, errors.New("release reconciliation requires the saved commit, stable version and request ID")
+	if !validCommit(commit) || !manifest.ValidVersion(version) {
+		return 0, errors.New("release reconciliation requires the saved commit and stable version")
 	}
 	var matched int64
 	var runs []WorkflowRun
@@ -191,7 +228,7 @@ func (c Client) FindReleaseRun(ctx context.Context, repository, commit, version,
 		if err != nil {
 			return 0, err
 		}
-		matched, err = matchReleaseRuns(runs, matched, commit, "Release agent "+version+" "+requestID)
+		matched, err = matchReleaseRuns(runs, matched, commit, version)
 		if err != nil {
 			return 0, err
 		}
@@ -218,15 +255,16 @@ func (c Client) listReleaseRuns(ctx context.Context, path string, page int) ([]W
 	return result.Runs, nil
 }
 
-// matchReleaseRuns returns the single run ID carrying title across all pages
-// seen so far; any invalid or second distinct match fails.
-func matchReleaseRuns(runs []WorkflowRun, matched int64, commit, title string) (int64, error) {
+// matchReleaseRuns returns the single release run for version on commit across
+// all pages seen so far; any invalid or second distinct match fails. Runs on a
+// branch only resolve a version and start its tag run, so they are skipped.
+func matchReleaseRuns(runs []WorkflowRun, matched int64, commit, version string) (int64, error) {
 	for _, run := range runs {
-		if run.Event != "workflow_dispatch" || run.DisplayTitle != title {
+		if run.Event != "workflow_dispatch" || run.DisplayTitle != "Release agent "+version || run.HeadBranch != version {
 			continue
 		}
 		if run.HeadSHA != commit || run.ID <= 0 || run.Path != releaseWorkflow || matched != 0 && matched != run.ID {
-			return 0, errors.New("release request matches invalid or multiple workflow runs; inspect GitHub before retrying")
+			return 0, errors.New("release version matches invalid or multiple workflow runs; inspect GitHub before retrying")
 		}
 		matched = run.ID
 	}

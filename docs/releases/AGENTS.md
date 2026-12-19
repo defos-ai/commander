@@ -12,10 +12,17 @@ release instructions and version index; `note-vX.Y.Z.md` files own versioned not
   descriptions. Keep README links relative to this directory.
 - [Release readiness](../../.github/tests/release_test.go) validates the matching
   version file before publication. Never substitute the README index for that file.
+- The version tag is the only source of a release version. Every push to `main`
+  gets the next patch tag; Make release has one `version` input defaulting to
+  `latest` and publishes only from its run on the version tag. Its `prepare` job
+  blocks the release without the note, with any internal `go.mod` requirement
+  on another version, or without every module tag on the commit. Only this
+  directory, `go.mod`/`go.sum` and `go.work(.sum)` may name the version; keep
+  `vX.Y.Z` placeholders elsewhere.
 
 For documentation moves, check incoming links, anchors and README/AGENTS pairing.
 Validate note selection from the repository root with:
 
 ```sh
-RELEASE_VERSION=v0.11.0 go test -count=1 -timeout=1m -run '^TestReleaseNotes$' ./.github/tests/release_test.go
+RELEASE_VERSION=vX.Y.Z go test -count=1 -timeout=1m -run '^TestReleaseNotes$' ./.github/tests/release_test.go
 ```

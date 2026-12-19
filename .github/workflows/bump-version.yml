@@ -1,0 +1,20 @@
+name: Bump version
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: bump-version
+  cancel-in-progress: false
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: defos-ai/gh-actions/version-tags@v0.1.0
+        with:
+          command: push

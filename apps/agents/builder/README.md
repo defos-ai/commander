@@ -69,12 +69,16 @@ or `private` on the builder. An explicit choice overrides it.
 
 ## Release the generated agent
 
-Choose a version such as `v0.1.0` after publishing. The release action runs the
-repository's GitHub workflow and returns a verified package reference when it
-succeeds. Keep the default branch at the reviewed commit until dispatch.
+Choose a version after publishing: `v0.1.0` for a new agent, whose source
+carries `docs/releases/note-v0.1.0.md`. The release fails before building
+without the matching note. The release action tags the reviewed commit with that
+version (or accepts the tag the repository's **Bump version** workflow already
+put there), runs **Make release** on the tag and returns a verified package
+reference when it succeeds. Keep the default branch at the reviewed commit until
+dispatch; an existing tag on another commit stops the release.
 
-The token also needs **Actions: write** and **Contents: read**. Grant the
-repository access to any existing GHCR package it publishes.
+The token also needs **Actions: write** and **Contents: write** (to create the
+version tag). Grant the repository access to any existing GHCR package it publishes.
 
 For a failed workflow, open its run link and retry failed jobs in that same run.
 If dispatch was uncertain, inspect GitHub before requesting another release.

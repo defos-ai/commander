@@ -75,11 +75,20 @@ Read the [agent guide](../AGENTS.md) and [root guide](../../../AGENTS.md) first.
   source publication and an explicit operator release request/version. It uses
   managed `GITHUB_TOKEN` through the fixed GitHub API origin, without local Git
   or workspace affinity. Preserve the approved commit and generated agent type.
-  Validate the known template workflow before dispatch: its initial prepare
-  guard must reject a moved default branch, and its run name carries the
-  execution UUID for reconciliation. Checkpoints save immutable intent and a
-  dispatch-attempt marker before POST; an uncertain response never authorizes
-  another POST for that execution. Reconcile by request ID or inspect GitHub.
+  Validate the known template workflow before dispatch through
+  [releaseworkflow](internal/releaseworkflow/contract.go): exactly one `version`
+  input defaulting to `latest`, run name `Release agent <version>`, a
+  branch-only `resolve` job, a tag-only `prepare` job starting with
+  `Verify release tag` and running the pinned `defos-ai/gh-actions` release-version
+  source check, and every other job behind `prepare`. Generated sources must
+  also keep `bump-version.yml`. Before dispatch, create the lightweight version
+  tag on the approved commit or accept an existing one there (the repository's
+  own bump may have created it); a tag elsewhere fails and is never moved.
+  Dispatch `make-release.yml` on the tag with only `version`. The tag pins the
+  commit, so a release run is identified by version, tag ref and head SHA.
+  Checkpoints save immutable intent and a dispatch-attempt marker before POST;
+  an uncertain response never authorizes another POST for that execution.
+  Reconcile by version and commit or inspect GitHub.
   Never automatically retry failed CI or create replacement release tasks.
   Status checks carry `workflow_run_id`, read the same run, and propose another
   check after a bounded wait. Keep these checks outside

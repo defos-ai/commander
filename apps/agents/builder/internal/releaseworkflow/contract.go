@@ -4,23 +4,31 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
 
-const runName = "Release agent ${{ inputs.version }} ${{ inputs.request_id }}"
+const runName = "Release agent ${{ inputs.version }}"
 
-const commitGuard = `if [ -n "$EXPECTED_COMMIT" ]; then
-  test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
-fi`
+const tagGuard = `test "$GITHUB_REF" = "refs/tags/$VERSION"`
+
+// Shared release actions are pinned to an exact version tag of defos-ai/gh-actions.
+const sharedActions = "defos-ai/gh-actions/"
+
+var exactVersion = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 type workflow struct {
 	RunName string `yaml:"run-name"`
 	On      map[string]struct {
-		Inputs map[string]struct {
-			Type     string `yaml:"type"`
-			Required bool   `yaml:"required"`
+		Branches []string `yaml:"branches"`
+		Inputs   map[string]struct {
+			Type     string    `yaml:"type"`
+			Required bool      `yaml:"required"`
+			Default  yaml.Node `yaml:"default"`
 		} `yaml:"inputs"`
 	} `yaml:"on"`
 	Jobs map[string]job `yaml:"jobs"`
@@ -30,6 +38,7 @@ type job struct {
 	Needs           yaml.Node `yaml:"needs"`
 	If              string    `yaml:"if"`
 	ContinueOnError yaml.Node `yaml:"continue-on-error"`
+	Uses            string    `yaml:"uses"`
 	Steps           []step    `yaml:"steps"`
 }
 
@@ -43,47 +52,78 @@ type step struct {
 	With            map[string]string `yaml:"with"`
 }
 
-// It is a structural check, not a sandbox for arbitrary workflow code.
+// Validate checks make-release.yml. It is a structural check, not a sandbox
+// for arbitrary workflow code.
 func Validate(data []byte) error {
-	invalid := errors.New("make-release.yml must preserve the release dispatch inputs, request run-name, initial commit guard and prepare dependencies")
+	invalid := errors.New("make-release.yml must preserve the single version input defaulting to latest, the version run-name, the branch resolve job, the tag-only prepare job starting with Verify release tag, the release-version source check and prepare dependencies")
 	// Rules short-circuit in this order; keep it when adding checks.
 	value, decoded := decodeWorkflow(data)
-	if !decoded || !hasDispatchInputs(value) || !hasReleaseJobs(value.Jobs) ||
-		!hasCommitGuard(value.Jobs["prepare"]) || !jobsRequirePrepare(value.Jobs) {
+	if !decoded || value.RunName != runName || !hasDispatchInput(value) || !hasReleaseJobs(value.Jobs) ||
+		!hasResolve(value.Jobs["resolve"]) || !hasTagGuard(value.Jobs["prepare"]) ||
+		!jobsRequirePrepare(value.Jobs) || !pinsSharedActions(value.Jobs) {
 		return invalid
 	}
 	return nil
 }
 
-// decodeWorkflow accepts one bounded YAML document with the request run-name.
+// ValidateBump checks bump-version.yml: every push to main is tagged by the
+// shared version-tags action.
+func ValidateBump(data []byte) error {
+	value, decoded := decodeWorkflow(data)
+	push, exists := value.On["push"]
+	if decoded && exists && len(value.On) == 1 && slices.Equal(push.Branches, []string{"main"}) &&
+		pinsSharedActions(value.Jobs) && tagsPushes(value.Jobs) {
+		return nil
+	}
+	return errors.New("bump-version.yml must tag every push to main with defos-ai/gh-actions/version-tags pinned to an exact version")
+}
+
+func tagsPushes(jobs map[string]job) bool {
+	for _, job := range jobs {
+		if job.If != "" || job.ContinueOnError.Kind != 0 {
+			continue
+		}
+		for _, step := range job.Steps {
+			if runsSharedAction(step, "version-tags", map[string]string{"command": "push"}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// runsSharedAction reports whether step unconditionally runs the pinned shared
+// action with exactly the given inputs.
+func runsSharedAction(step step, action string, with map[string]string) bool {
+	return sharedAction(step.Uses) == action && step.If == "" && step.ContinueOnError.Kind == 0 && maps.Equal(step.With, with)
+}
+
+// decodeWorkflow accepts one bounded YAML document.
 func decodeWorkflow(data []byte) (workflow, bool) {
 	var value workflow
 	if len(data) == 0 || len(data) > 1<<20 {
 		return value, false
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	if decoder.Decode(&value) != nil || decoder.Decode(new(any)) != io.EOF || value.RunName != runName {
+	if decoder.Decode(&value) != nil || decoder.Decode(new(any)) != io.EOF {
 		return value, false
 	}
 	return value, true
 }
 
-func hasDispatchInputs(value workflow) bool {
+// hasDispatchInput requires exactly one input: version, defaulting to latest.
+func hasDispatchInput(value workflow) bool {
 	dispatch, exists := value.On["workflow_dispatch"]
-	if !exists {
+	if !exists || len(dispatch.Inputs) != 1 {
 		return false
 	}
-	for _, name := range []string{"version", "expected_commit", "request_id"} {
-		input, exists := dispatch.Inputs[name]
-		if !exists || input.Type != "string" || input.Required != (name == "version") {
-			return false
-		}
-	}
-	return true
+	input, exists := dispatch.Inputs["version"]
+	return exists && input.Type == "string" && input.Required &&
+		input.Default.Kind == yaml.ScalarNode && input.Default.Value == "latest"
 }
 
 func hasReleaseJobs(jobs map[string]job) bool {
-	for _, name := range []string{"prepare", "tests", "binaries", "image", "publish", "stable"} {
+	for _, name := range []string{"resolve", "prepare", "tests", "binaries", "image", "publish", "stable"} {
 		if _, exists := jobs[name]; !exists {
 			return false
 		}
@@ -91,26 +131,44 @@ func hasReleaseJobs(jobs map[string]job) bool {
 	return true
 }
 
-// hasCommitGuard requires prepare to start, without dependencies, with the
-// unconditional expected-commit check.
-func hasCommitGuard(prepare job) bool {
-	if prepare.Needs.Kind != 0 || len(prepare.Steps) == 0 {
+// hasResolve requires the branch-only job that resolves the version with the
+// shared version-tags action before starting the release on its tag.
+func hasResolve(resolve job) bool {
+	if resolve.If != "github.ref_type == 'branch'" || resolve.Needs.Kind != 0 || resolve.ContinueOnError.Kind != 0 {
 		return false
 	}
-	guard := prepare.Steps[0]
-	return guard.Name == "Verify requested commit" && guard.Uses == "" && guard.If == "" && guard.ContinueOnError.Kind == 0 &&
-		len(guard.Env) == 1 && guard.Env["EXPECTED_COMMIT"] == "${{ inputs.expected_commit }}" &&
-		strings.Join(strings.Fields(guard.Run), " ") == strings.Join(strings.Fields(commitGuard), " ")
+	return slices.ContainsFunc(resolve.Steps, func(step step) bool {
+		return runsSharedAction(step, "version-tags", map[string]string{"command": "resolve", "version": "${{ inputs.version }}"})
+	})
+}
+
+// hasTagGuard requires prepare to run only on tags, without dependencies,
+// starting with the unconditional release tag check and running the shared
+// source check.
+func hasTagGuard(prepare job) bool {
+	if prepare.If != "github.ref_type == 'tag'" || prepare.Needs.Kind != 0 || prepare.ContinueOnError.Kind != 0 ||
+		len(prepare.Steps) == 0 || !isTagGuard(prepare.Steps[0]) {
+		return false
+	}
+	return slices.ContainsFunc(prepare.Steps[1:], func(step step) bool {
+		return runsSharedAction(step, "release-version", map[string]string{"command": "source", "version": "${{ inputs.version }}"})
+	})
+}
+
+func isTagGuard(guard step) bool {
+	return guard.Name == "Verify release tag" && guard.Uses == "" && guard.If == "" && guard.ContinueOnError.Kind == 0 &&
+		len(guard.Env) == 1 && guard.Env["VERSION"] == "${{ inputs.version }}" &&
+		strings.Join(strings.Fields(guard.Run), " ") == tagGuard
 }
 
 func jobsRequirePrepare(jobs map[string]job) bool {
 	dependencies := make(map[string]uint8, len(jobs))
 	for name, job := range jobs {
-		// A job-level condition or ignored error could bypass the prepare failure.
-		if job.If != "" || job.ContinueOnError.Kind != 0 {
-			return false
+		if name == "resolve" {
+			continue
 		}
-		if name != "prepare" && !dependsOnPrepare(name, jobs, dependencies) {
+		// A job-level condition or ignored error could bypass the prepare failure.
+		if name != "prepare" && (job.If != "" || job.ContinueOnError.Kind != 0 || !dependsOnPrepare(name, jobs, dependencies)) {
 			return false
 		}
 		for _, step := range job.Steps {
@@ -130,7 +188,8 @@ func dependsOnPrepare(name string, jobs map[string]job, states map[string]uint8)
 		return states[name] == 2
 	}
 	value, exists := jobs[name]
-	if !exists {
+	// The resolve job never runs with the release, so nothing may wait for it.
+	if !exists || name == "resolve" {
 		return false
 	}
 	states[name] = 1
@@ -155,4 +214,34 @@ func dependsOnPrepare(name string, jobs map[string]job, states map[string]uint8)
 	}
 	states[name] = 2
 	return true
+}
+
+// pinsSharedActions requires every defos-ai/gh-actions reference to name an
+// exact vMAJOR.MINOR.PATCH tag.
+func pinsSharedActions(jobs map[string]job) bool {
+	for _, job := range jobs {
+		if strings.HasPrefix(job.Uses, sharedActions) {
+			return false
+		}
+		for _, step := range job.Steps {
+			if strings.HasPrefix(step.Uses, sharedActions) && sharedAction(step.Uses) == "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// sharedAction returns the action name of a defos-ai/gh-actions/<name>@vX.Y.Z
+// reference, or "" for anything else.
+func sharedAction(uses string) string {
+	reference, found := strings.CutPrefix(uses, sharedActions)
+	if !found {
+		return ""
+	}
+	name, version, found := strings.Cut(reference, "@")
+	if !found || name == "" || strings.Contains(name, "/") || !exactVersion.MatchString(version) {
+		return ""
+	}
+	return name
 }

@@ -19,7 +19,7 @@ import (
 )
 
 const ReleaseAgentName = "release-agent"
-const ReleaseAgentDescription = "Release an operator-approved source commit through the generated repository's make-release.yml workflow. Supply the saved publish-agent commit, build-agent agent_type, GitHub owner/repository and an explicitly chosen stable version. Uses managed GITHUB_TOKEN with Actions write and release read access. A pending result proposes another status check with workflow_run_id; preserve it to observe the same run without dispatching again. Failed runs must be inspected and retried in GitHub in the same run. An uncertain dispatch must be inspected before submitting a new release task. Returns an exact package reference only after the entire workflow succeeds and its published manifest, native asset checksums and version tag are verified. Does not install the agent or change repository/package visibility."
+const ReleaseAgentDescription = "Release an operator-approved source commit through the generated repository's make-release.yml workflow. Supply the saved publish-agent commit, build-agent agent_type, GitHub owner/repository and an explicitly chosen stable version. Tags the approved commit with the version when the tag is missing (an existing tag must already point at it) and runs make-release.yml on that tag. Uses managed GITHUB_TOKEN with Actions write and Contents write access. A pending result proposes another status check with workflow_run_id; preserve it to observe the same run without dispatching again. Failed runs must be inspected and retried in GitHub in the same run. An uncertain dispatch must be inspected before submitting a new release task. Returns an exact package reference only after the entire workflow succeeds and its published manifest, native asset checksums and version tag are verified. Does not install the agent or change repository/package visibility."
 
 type ReleaseAgentInput struct {
 	Repository    string `json:"repository"`
@@ -103,13 +103,13 @@ func (a *ReleaseAgent) Run(ctx context.Context, raw json.RawMessage) (action.Res
 	var result action.Result
 	err = action.RunWithProgress(ctx, "Release request handling", func() error {
 		var err error
-		result, err = a.release(ctx, input, saved, found, token, execution.CommandID)
+		result, err = a.release(ctx, input, saved, found, token)
 		return err
 	})
 	return result, err
 }
 
-func (a *ReleaseAgent) release(ctx context.Context, input ReleaseAgentInput, saved releaseIntent, found bool, token []byte, commandID string) (action.Result, error) {
+func (a *ReleaseAgent) release(ctx context.Context, input ReleaseAgentInput, saved releaseIntent, found bool, token []byte) (action.Result, error) {
 	client := github.Client{Token: token}
 	repository, err := client.GetRepository(ctx, input.Repository)
 	if err != nil {
@@ -132,7 +132,7 @@ func (a *ReleaseAgent) release(ctx context.Context, input ReleaseAgentInput, sav
 	}
 	runID := input.WorkflowRunID
 	if runID == 0 {
-		runID, err = dispatchRelease(ctx, client, intent, commandID)
+		runID, err = dispatchRelease(ctx, client, intent)
 		if err != nil {
 			return action.Result{}, err
 		}
@@ -141,7 +141,7 @@ func (a *ReleaseAgent) release(ctx context.Context, input ReleaseAgentInput, sav
 			return action.JSONResult(output)
 		}
 	}
-	return observeRelease(ctx, client, intent, runID, output, commandID)
+	return observeRelease(ctx, client, intent, runID, output)
 }
 
 // confirmReleaseIntent requires a retry to match the saved intent. A new
@@ -213,7 +213,9 @@ func saveReleaseCheckpoint(ctx context.Context, name string, value any) error {
 	return action.SaveCheckpoint(ctx, name, data)
 }
 
-func dispatchRelease(ctx context.Context, client github.Client, intent releaseIntent, requestID string) (int64, error) {
+// dispatchRelease pins the version tag to the approved commit, then starts
+// make-release.yml on that tag at most once per execution.
+func dispatchRelease(ctx context.Context, client github.Client, intent releaseIntent) (int64, error) {
 	data, found, err := action.LoadCheckpoint(ctx, "release-run")
 	if err != nil {
 		return 0, err
@@ -235,20 +237,19 @@ func dispatchRelease(ctx context.Context, client github.Client, intent releaseIn
 		return 0, errors.New("invalid release dispatch checkpoint")
 	}
 	if !attempted {
-		// Persist before sending: an uncertain acknowledgement never permits
-		// another dispatch for this execution.
-		if err := action.SaveCheckpoint(ctx, "release-dispatch-attempt", json.RawMessage(`{"requested":true}`)); err != nil {
+		var sent bool
+		saved.ID, sent, err = startRelease(ctx, client, intent)
+		if !sent {
 			return 0, err
 		}
-		saved.ID, err = client.DispatchRelease(ctx, intent.Input.Repository, intent.Branch, intent.Input.Version, intent.Input.CommitSHA, requestID)
 		if ctx.Err() != nil {
 			return 0, fmt.Errorf("release dispatch may have succeeded; inspect GitHub before a new task: %w", ctx.Err())
 		}
 	}
 	if saved.ID == 0 {
 		// GitHub can accept a request before the caller receives its run ID.
-		// Reconcile by the execution UUID carried in the workflow run name.
-		saved.ID, err = client.FindReleaseRun(ctx, intent.Input.Repository, intent.Input.CommitSHA, intent.Input.Version, requestID)
+		// Reconcile by the version run name on the tag that pins the commit.
+		saved.ID, err = client.FindReleaseRun(ctx, intent.Input.Repository, intent.Input.CommitSHA, intent.Input.Version)
 		if err != nil {
 			return 0, fmt.Errorf("release dispatch is uncertain; inspect GitHub before a new task: %w", err)
 		}
@@ -262,7 +263,24 @@ func dispatchRelease(ctx context.Context, client github.Client, intent releaseIn
 	return saved.ID, nil
 }
 
-func observeRelease(ctx context.Context, client github.Client, intent releaseIntent, runID int64, output ReleaseAgentOutput, commandID string) (action.Result, error) {
+// startRelease pins the version tag, persists the dispatch-attempt marker and
+// sends the one dispatch for this execution. sent reports whether the dispatch
+// was sent; its run ID may then be 0 when GitHub's acknowledgement is lost.
+func startRelease(ctx context.Context, client github.Client, intent releaseIntent) (int64, bool, error) {
+	// Creating or confirming the tag is idempotent and never moves a tag.
+	if err := client.EnsureReleaseTag(ctx, intent.Input.Repository, intent.Input.Version, intent.Input.CommitSHA); err != nil {
+		return 0, false, err
+	}
+	// Persist before sending: an uncertain acknowledgement never permits
+	// another dispatch for this execution.
+	if err := action.SaveCheckpoint(ctx, "release-dispatch-attempt", json.RawMessage(`{"requested":true}`)); err != nil {
+		return 0, false, err
+	}
+	id, err := client.DispatchRelease(ctx, intent.Input.Repository, intent.Input.Version)
+	return id, true, err
+}
+
+func observeRelease(ctx context.Context, client github.Client, intent releaseIntent, runID int64, output ReleaseAgentOutput) (action.Result, error) {
 	output.WorkflowRunID = runID
 	output.WorkflowURL = "https://github.com/" + intent.Input.Repository + "/actions/runs/" + strconv.FormatInt(runID, 10)
 	deadline := time.Now().Add(time.Minute)
@@ -272,7 +290,7 @@ func observeRelease(ctx context.Context, client github.Client, intent releaseInt
 		if err != nil {
 			return action.Result{}, err
 		}
-		if err := checkReleaseRun(run, intent, runID, poll, commandID); err != nil {
+		if err := checkReleaseRun(run, intent, runID); err != nil {
 			return action.Result{}, err
 		}
 		if run.Status == "completed" {
@@ -290,16 +308,14 @@ func observeRelease(ctx context.Context, client github.Client, intent releaseInt
 	}
 }
 
-// checkReleaseRun requires the run to belong to the saved intent. A first
-// observation must also carry this execution's request ID; a status check
-// accepts any valid request ID for the requested version.
-func checkReleaseRun(run github.WorkflowRun, intent releaseIntent, runID int64, poll bool, commandID string) error {
-	if run.ID != runID || run.WorkflowID != intent.WorkflowID || run.HeadSHA != intent.Input.CommitSHA || run.Event != "workflow_dispatch" || run.RepositoryID != intent.RepositoryID || run.HeadBranch != intent.Branch {
+// checkReleaseRun requires the run to belong to the saved intent: the release
+// runs on its version tag, which pins the approved commit.
+func checkReleaseRun(run github.WorkflowRun, intent releaseIntent, runID int64) error {
+	if run.ID != runID || run.WorkflowID != intent.WorkflowID || run.HeadSHA != intent.Input.CommitSHA || run.Event != "workflow_dispatch" || run.RepositoryID != intent.RepositoryID {
 		return errors.New("release workflow run does not match the approved repository, workflow and source commit")
 	}
-	requestID, matches := strings.CutPrefix(run.DisplayTitle, "Release agent "+intent.Input.Version+" ")
-	if !matches || !id.Valid(requestID) || !poll && requestID != commandID {
-		return errors.New("release workflow run does not identify the requested version and release request")
+	if run.HeadBranch != intent.Input.Version || run.DisplayTitle != "Release agent "+intent.Input.Version {
+		return errors.New("release workflow run does not run the requested version on its tag")
 	}
 	return nil
 }

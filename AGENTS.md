@@ -47,9 +47,19 @@ The user's current instructions take precedence over repository guidance.
   mean a release is published; do not add public `go get` instructions before it is.
   External consumers use the [local setup](apps/agents/README.md#develop-an-agent-in-a-private-repository).
 - Follow [releases](docs/releases/README.md) to prepare one version across all modules,
-  update requirements, run validation and publish all tags together.
+  update requirements and release notes, and publish.
+- The version tag is the only source of a release version. `bump-version.yml`
+  tags every push to `main` with the next patch (root and every go.work module
+  tag on one commit). `make-release.yml` has exactly one input, `version`,
+  defaulting to `latest`; its branch run only resolves/tags the version and
+  dispatches itself on the tag, where `prepare` blocks the release without
+  `docs/releases/note-<version>.md`, with unbumped internal requirements or
+  missing module tags. Both use pinned `defos-ai/gh-actions` actions; never vendor
+  their scripts, give workflow inputs version defaults, write the version outside
+  `docs/releases/` and Go module files, or move tags.
 - Release publishing runs through `make-release.yml` after all suites in
   `test-release.yml` and native build checks succeed for the same commit.
+  Reusable publishers run only when `github.ref` is the version tag.
   Keep `build-binaries.yml` and `push-*.yml` reusable-only; native assets must come
   from that run. `test.yml` calls reusable `test-unit.yml` before
   `test-integration.yml`; integration jobs must depend on passing build/static checks and focused unit tests.

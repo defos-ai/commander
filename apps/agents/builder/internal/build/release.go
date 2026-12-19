@@ -77,6 +77,7 @@ func readReleaseSources(ctx context.Context, root *os.Root) ([]byte, error) {
 		"docker/Dockerfile", ".github/scripts/release.go",
 		".github/workflows/make-release.yml", ".github/workflows/test.yml",
 		".github/workflows/build-binaries.yml", ".github/workflows/push.yml", ".github/workflows/push-stable.yml",
+		".github/workflows/bump-version.yml",
 	} {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -90,6 +91,11 @@ func readReleaseSources(ctx context.Context, root *os.Root) ([]byte, error) {
 		}
 		if name == ".github/workflows/make-release.yml" {
 			if err := releaseworkflow.Validate(data); err != nil {
+				return nil, err
+			}
+		}
+		if name == ".github/workflows/bump-version.yml" {
+			if err := releaseworkflow.ValidateBump(data); err != nil {
 				return nil, err
 			}
 		}

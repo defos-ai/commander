@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   push:
-    if: ${{ github.repository == 'defos-ai/commander' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    if: ${{ github.repository == 'defos-ai/commander' && github.ref == format('refs/tags/{0}', inputs.version) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -54,7 +54,7 @@ jobs:
             org.opencontainers.image.version=${{ inputs.version }}
 
   spawner:
-    if: ${{ github.repository == 'defos-ai/commander' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    if: ${{ github.repository == 'defos-ai/commander' && github.ref == format('refs/tags/{0}', inputs.version) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
