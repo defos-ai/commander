@@ -52,6 +52,18 @@ func TestCIReleaseRunsOnVersionTag(t *testing.T) {
 	if resolve.If != "github.ref_type == 'branch'" || !runsAction(resolve.Steps, "version-tags", "resolve") {
 		t.Error("resolve must run only on a branch and resolve the version with the local action")
 	}
+	// resolve runs on the default branch, so no step of it may require a tag ref.
+	defaultBranch := false
+	for _, step := range resolve.Steps {
+		if strings.Contains(step.Run, "refs/tags/") {
+			t.Errorf("resolve step %q requires a tag, but resolve runs on a branch", step.Name)
+		}
+		defaultBranch = defaultBranch || step.Run == `test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"` &&
+			step.Env["DEFAULT_BRANCH"] == "${{ github.event.repository.default_branch }}"
+	}
+	if !defaultBranch {
+		t.Error("resolve must require the default branch")
+	}
 	if prepare.If != "github.ref_type == 'tag'" || prepare.Needs.Kind != 0 || len(prepare.Steps) == 0 ||
 		prepare.Steps[0].Name != "Verify release tag" || prepare.Steps[0].If != "" ||
 		prepare.Steps[0].Run != `test "$GITHUB_REF" = "refs/tags/$VERSION"` || prepare.Steps[0].Env["VERSION"] != "${{ inputs.version }}" {
