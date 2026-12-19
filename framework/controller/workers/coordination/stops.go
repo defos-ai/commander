@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -42,14 +43,8 @@ func (c *Worker) StopAgents(ctx context.Context, selector agents.StopSelector) (
 		if err != nil {
 			return agents.StopResult{}, fmt.Errorf("select agents to stop: %w", err)
 		}
-		sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
-		selected := make([]string, 0, len(records))
-		for _, record := range records {
-			if selector.Matches(record) {
-				selected = append(selected, record.ID)
-			}
-		}
-		result := agents.StopResult{Agents: []agents.Agent{}}
+		selected := selectStopTargets(records, selector)
+		result := agents.StopResult{Agents: []agents.Agent{}, Errors: unmatchedStopIDs(selector, selected)}
 		for _, agentID := range selected {
 			if ctx.Err() != nil || c.state.Context.Err() != nil {
 				result.Errors = append(result.Errors, agents.StopError{ID: agentID, Error: "agent_stop_not_requested"})
@@ -64,6 +59,30 @@ func (c *Worker) StopAgents(ctx context.Context, selector agents.StopSelector) (
 		}
 		return result, nil
 	})
+}
+
+// selectStopTargets captures the current matches once, in ID order.
+func selectStopTargets(records []agents.Agent, selector agents.StopSelector) []string {
+	sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
+	selected := make([]string, 0, len(records))
+	for _, record := range records {
+		if selector.Matches(record) {
+			selected = append(selected, record.ID)
+		}
+	}
+	return selected
+}
+
+// unmatchedStopIDs reports each listed ID that no current agent matched, so a
+// mistyped or filtered-out ID is never silently ignored.
+func unmatchedStopIDs(selector agents.StopSelector, selected []string) []agents.StopError {
+	var failures []agents.StopError
+	for _, agentID := range selector.IDs {
+		if !slices.Contains(selected, agentID) {
+			failures = append(failures, agents.StopError{ID: agentID, Error: "agent_not_matched"})
+		}
+	}
+	return failures
 }
 
 func (c *Worker) requestStop(ctx context.Context, agentID string) (agents.Agent, error) {

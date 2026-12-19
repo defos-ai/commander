@@ -19,6 +19,10 @@
 .catalog-row-description { color: var(--muted); font-size: 13px; line-height: 1.6; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .catalog-row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 22px; color: var(--muted); font: 400 10px/1.6 var(--font-mono); }
 .catalog-row-version { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.catalog-selectable { display: flex; align-items: flex-start; gap: 12px; }
+.catalog-select { flex: 0 0 auto; margin-top: 26px; }
+.catalog-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: 0 0 13px; font-size: 13px; }
+.catalog-selection label { display: flex; align-items: center; gap: 8px; }
 .catalog-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 43px 22px; border: 1px solid var(--line); text-align: center; }
 .catalog-empty > svg, .catalog-empty p { color: var(--muted); }
 .catalog-empty h2 { font-size: 20px; }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -52,8 +53,16 @@ func TestControllerStopSelectorUsesOneExactMatchingInventorySnapshot(t *testing.
 		}
 	}
 	for _, selector := range []agents.StopSelector{
-		{ID: first.ID, Version: "v2.0.0", Hostname: first.Server.Hostname},
-		{ID: first.ID, Hostname: native.Server.Hostname},
+		{IDs: []string{first.ID}, Version: "v2.0.0", Hostname: first.Server.Hostname},
+		{IDs: []string{first.ID}, Hostname: native.Server.Hostname},
+	} {
+		unmatched, err := c.StopAgents(fixture.Context, selector)
+		if err != nil || unmatched.Validate() != nil || len(unmatched.Agents) != 0 || len(unmatched.Errors) != 1 ||
+			unmatched.Errors[0] != (agents.StopError{ID: first.ID, Error: "agent_not_matched"}) {
+			t.Fatalf("listed ID outside the other filters was not reported: selector=%+v result=%+v, %v", selector, unmatched, err)
+		}
+	}
+	for _, selector := range []agents.StopSelector{
 		{Hostname: "K8S-prod"},
 		{Hostname: "k8s-prod."},
 	} {
@@ -62,7 +71,7 @@ func TestControllerStopSelectorUsesOneExactMatchingInventorySnapshot(t *testing.
 			t.Fatalf("nonmatching selector was not an explicit empty result: selector=%+v result=%+v, %v", selector, empty, err)
 		}
 	}
-	repeated, err := c.StopAgents(fixture.Context, agents.StopSelector{ID: first.ID, Type: first.Type, Version: first.Version, Hostname: first.Server.Hostname})
+	repeated, err := c.StopAgents(fixture.Context, agents.StopSelector{IDs: []string{first.ID}, Type: first.Type, Version: first.Version, Hostname: first.Server.Hostname})
 	if err != nil || len(repeated.Agents) != 1 || !sameStopIdentity(repeated.Agents[0], selected.Agents[0]) {
 		t.Fatalf("exact selector changed a retained stop identity: %+v, %v", repeated, err)
 	}
@@ -72,8 +81,8 @@ func TestControllerStopSelectorUsesOneExactMatchingInventorySnapshot(t *testing.
 	default:
 	}
 	for _, raw := range []string{
-		`{}`, `{"selector":null}`, `{"selector":{}}`, `{"selector":{"id":"invalid"}}`,
-		`{"selector":{"type":"example-agent","version":""}}`, `{"selector":{"type":"example-agent","id":null}}`,
+		`{}`, `{"selector":null}`, `{"selector":{}}`, `{"selector":{"ids":["invalid"]}}`,
+		`{"selector":{"type":"example-agent","version":""}}`, `{"selector":{"type":"example-agent","ids":null}}`,
 		`{"selector":{"version":"v1.0.0","all":true}}`, `{"selector":{"type":7}}`,
 		`{"selector":{"hostname":null}}`, `{"selector":{"hostname":""}}`, `{"selector":{"hostname":7}}`,
 		`{"selector":{"hostname":"k8s-prod "}}`, `{"selector":{"hostname":"k8s/prod"}}`,
@@ -99,6 +108,61 @@ func TestControllerStopSelectorUsesOneExactMatchingInventorySnapshot(t *testing.
 		saved, err := inventory.Get(fixture.Context, untouched.ID)
 		if err != nil || saved.Status != agents.AgentReady || saved.StopCommandID != "" {
 			t.Fatalf("invalid or hostname-only criteria stopped another agent: %+v, %v", saved, err)
+		}
+	}
+}
+
+func TestControllerStopSelectorIDsStopsListedMatchesAndReportsTheRest(t *testing.T) {
+	fixture := fixtures.NewStoppingController(t)
+	fixture.Config.LeaseSweepInterval = time.Hour
+	first := fixtures.StopSelectionRecord("example-agent-00000001", "example-agent", "v1.0.0", "k8s-prod")
+	second := fixtures.StopSelectionRecord("analyzer-agent-00000001", "analyzer-agent", "v1.0.0", "native-host")
+	filtered := fixtures.StopSelectionRecord("example-agent-00000002", "example-agent", "v2.0.0", "k8s-prod")
+	unlisted := fixtures.StopSelectionRecord("example-agent-00000003", "example-agent", "v1.0.0", "k8s-prod")
+	missing := "example-agent-0000000f"
+	inventory := fakes.NewStopSelectionInventory(first, second, filtered, unlisted)
+	fixture.Config.AgentStore = inventory
+	fixture.Start(t)
+	client := fixture.CommandClient(t)
+
+	result, err := client.StopAgents(fixture.Context, agents.StopSelector{IDs: []string{second.ID, missing, first.ID, filtered.ID}, Version: "v1.0.0"})
+
+	if err != nil || result.Validate() != nil || len(result.Agents) != 2 ||
+		result.Agents[0].ID != second.ID || result.Agents[1].ID != first.ID {
+		t.Fatalf("ids selector did not stop exactly its listed matches: %+v, %v", result, err)
+	}
+	unmatched := map[string]string{}
+	for _, failure := range result.Errors {
+		unmatched[failure.ID] = failure.Error
+	}
+	if len(unmatched) != 2 || unmatched[missing] != "agent_not_matched" || unmatched[filtered.ID] != "agent_not_matched" {
+		t.Fatalf("listed IDs without a match were not reported: %+v", result.Errors)
+	}
+	for _, untouched := range []agents.Agent{filtered, unlisted} {
+		saved, err := inventory.Get(fixture.Context, untouched.ID)
+		if err != nil || saved.Status != agents.AgentReady || saved.StopCommandID != "" {
+			t.Fatalf("ids selector stopped an agent it did not match: %+v, %v", saved, err)
+		}
+	}
+	tooMany := make([]string, agents.MaxStopSelectorIDs+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("example-agent-%08x", i)
+	}
+	for _, selector := range []agents.StopSelector{
+		{IDs: []string{first.ID, first.ID}},
+		{IDs: []string{"invalid"}},
+		{IDs: []string{}},
+		{IDs: tooMany},
+	} {
+		if _, err := client.StopAgents(fixture.Context, selector); err == nil {
+			t.Fatalf("invalid ids selector was accepted: %+v", selector)
+		}
+	}
+	// Single agents use a one-entry ids; there is no id field.
+	for _, raw := range []string{`{"selector":{"id":"` + first.ID + `"}}`, `{"selector":{"ids":null}}`, `{"selector":{"id":"` + first.ID + `","ids":["` + second.ID + `"]}}`, `{"selector":{"ids":"example-agent-00000001"}}`, `{"selector":{"ids":[7]}}`} {
+		var command controllercommands.StopAgentsCommand
+		if err := domain.Decode(json.RawMessage(raw), &command); err == nil {
+			t.Fatalf("malformed ids selector was accepted: %s", raw)
 		}
 	}
 }

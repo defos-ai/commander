@@ -36,8 +36,10 @@ applies to all domain packages below this directory.
   not proof that external work stopped. `AgentStopRequested` is controller-owned
   status; observations cannot clear it. Flat stop command ID/time retain the
   original identity through retries and inventory expiry until confirmation.
-  `agents.StopSelector` holds nonempty exact ID/type/version/hostname criteria combined
-  with AND; controller workers own inventory matching. Hostname matches the
+  `agents.StopSelector` holds nonempty exact IDs/type/version/hostname criteria
+  combined with AND; `IDs` (1-100 unique agent IDs) matches any listed agent.
+  A single agent is a one-entry `IDs`; there is no `id` field. Controller
+  workers own inventory matching. Hostname matches the
   agent's advertised `Server.Hostname` without case folding or DNS resolution;
   use the same validation as `ServerInfo`. It identifies the agent's own host or
   container/Pod namespace, not its parent spawner or Kubernetes node, and is not

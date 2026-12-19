@@ -10,10 +10,10 @@ type StopAgentsRequest struct {
 }
 
 type StopSelectorRequest struct {
-	ID       string `json:"id,omitempty"`
-	Type     string `json:"type,omitempty"`
-	Version  string `json:"version,omitempty"`
-	Hostname string `json:"hostname,omitempty"`
+	IDs      []string `json:"ids,omitempty"`
+	Type     string   `json:"type,omitempty"`
+	Version  string   `json:"version,omitempty"`
+	Hostname string   `json:"hostname,omitempty"`
 }
 
 func (selector *StopSelectorRequest) UnmarshalJSON(data []byte) error {
@@ -23,13 +23,17 @@ func (selector *StopSelectorRequest) UnmarshalJSON(data []byte) error {
 	}
 	var decoded StopSelectorRequest
 	for name, raw := range fields {
+		if name == "ids" {
+			if err := json.Unmarshal(raw, &decoded.IDs); err != nil || decoded.IDs == nil {
+				return errors.New("selector ids must be an array of agent IDs")
+			}
+			continue
+		}
 		var value string
 		if err := json.Unmarshal(raw, &value); err != nil || value == "" {
 			return errors.New("selector filters must be nonempty strings")
 		}
 		switch name {
-		case "id":
-			decoded.ID = value
 		case "type":
 			decoded.Type = value
 		case "version":

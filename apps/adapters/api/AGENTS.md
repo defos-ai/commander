@@ -137,7 +137,8 @@
   not prove rejection; do not retry commands automatically or infer completion
   from client cancellation.
 - `POST /api/v1/agents/stop` accepts a required `selector` with at least one exact
-  `id`, `type`, `version` or `hostname` filter; criteria intersect. Reject missing/null/empty
+  `ids`, `type`, `version` or `hostname` filter; criteria intersect, and `ids`
+  lists 1-100 unique agent IDs (one entry for a single agent). Reject missing/null/empty
   selectors, supplied empty/null criteria, unknown fields and query parameters.
   Keep broad `StopSelectorRequest` separate from task hostname filtering.
   Map independent API DTOs explicitly; selection belongs to the controller, never

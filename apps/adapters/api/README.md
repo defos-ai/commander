@@ -102,7 +102,7 @@ curl --user "$API_USERNAME" \
   http://127.0.0.1:4274/api/v1/agents/stop
 ```
 
-Supply at least one of `id`, `type`, `version` or `hostname`; filters intersect and versions
+Supply at least one of `ids`, `type`, `version` or `hostname`; filters intersect and versions
 match reported values exactly. The controller captures the matching agents once.
 The response contains `items` and optional per-agent `errors`; always inspect both.
 `202` means at least one item is `stop_requested`, while `200` also covers no

@@ -67,8 +67,10 @@
   fallback in agent search. Validate the optional string, render it as text, and
   keep it separate from software dependency version guidance and readiness.
 - Agent stop controls submit one authenticated `POST /api/v1/agents/stop` with
-  exact nonempty ID/type/version/hostname criteria. Individual stops fix the ID;
-  group stops leave selection to the controller, independent of list search. Confirm
+  exact nonempty `ids`/type/version/hostname criteria. Checked list agents (up to
+  100, never already stopping), the Agent ID filter and individual stops all send
+  `ids`; individual stops fix the ID;
+  filter stops leave selection to the controller, independent of list search. Confirm
   the criteria before submission and validate every returned item/error, even
   for HTTP 200. Show `stop_requested` separately from confirmed `stopped`, retaining
   active work and stop metadata. Stopping does not remove deployment resources

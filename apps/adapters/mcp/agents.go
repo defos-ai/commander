@@ -29,7 +29,9 @@ func stopSelectorSchema() map[string]any {
 	return map[string]any{
 		"type": "object", "minProperties": 1, "additionalProperties": false,
 		"properties": map[string]any{
-			"id": stringProperty, "type": stringProperty,
+			"type": stringProperty,
+			"ids": map[string]any{"type": "array", "minItems": 1, "maxItems": agents.MaxStopSelectorIDs, "uniqueItems": true, "items": stringProperty,
+				"description": "Stop any of these exact agent IDs (one entry for a single agent); other supplied fields still intersect. Listed IDs without a current match are reported as agent_not_matched."},
 			"version":  map[string]any{"type": "string", "minLength": 1, "description": "Exact reported agent version; stable/latest are compared literally, not resolved."},
 			"hostname": map[string]any{"type": "string", "minLength": 1, "description": "Exact advertised server.hostname. A container or Kubernetes Pod hostname is not its physical host or node."},
 		},
@@ -37,7 +39,7 @@ func stopSelectorSchema() map[string]any {
 }
 
 func addAgentCommands(server *mcp.Server, config Config) {
-	addTool(server, "stop_agent", "Request graceful stop for agents matching selector fields id, type, version and hostname. Supplied fields are exact AND filters; at least one is required. Hostname matches the agent's own advertised server.hostname, not its parent spawner or Kubernetes node. The controller captures matches once; future agents are unaffected. New work is blocked while accepted work drains. stop_requested is acceptance, not shutdown. Inspect per-agent errors and use list_agents/describe_agent after uncertainty; never retry automatically. Deployment resources/restart policies stay host-managed.", objectSchema(map[string]any{"selector": stopSelectorSchema()}, "selector"),
+	addTool(server, "stop_agent", "Request graceful stop for agents matching selector fields ids, type, version and hostname. Supplied fields are exact AND filters; at least one is required. ids lists 1-100 exact agent IDs; use one entry for a single agent. Hostname matches the agent's own advertised server.hostname, not its parent spawner or Kubernetes node. The controller captures matches once; future agents are unaffected. New work is blocked while accepted work drains. stop_requested is acceptance, not shutdown. Inspect per-agent errors and use list_agents/describe_agent after uncertainty; never retry automatically. Deployment resources/restart policies stay host-managed.", objectSchema(map[string]any{"selector": stopSelectorSchema()}, "selector"),
 		func(ctx context.Context, request commands.StopAgentsCommand) (agentStopReceipt, error) {
 			if config.AgentCommands == nil {
 				return agentStopReceipt{}, errors.New("agent_controls_unavailable: agent stopping is not configured on this MCP host")

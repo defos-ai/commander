@@ -29,7 +29,7 @@ func TestStopAgentReceiptDistinguishesAcceptanceFromSavedShutdown(t *testing.T) 
 	if err := inventory.Upsert(a.Context, announced); err != nil {
 		t.Fatal(err)
 	}
-	input := fixtures.Object{"selector": fixtures.Object{"id": announced.ID}}
+	input := fixtures.Object{"selector": fixtures.Object{"ids": []string{announced.ID}}}
 	var raw json.RawMessage
 
 	a.Call("stop_agent", input, &raw)
@@ -130,7 +130,20 @@ func TestStopAgentSelectorPreservesPartialErrorsAndEmptyMatches(t *testing.T) {
 		Message string             `json:"message"`
 	}
 
-	a.Call("stop_agent", fixtures.Object{"selector": fixtures.Object{"id": first.ID, "type": string(other.Type)}}, &empty)
+	a.Call("stop_agent", fixtures.Object{"selector": fixtures.Object{"type": string(other.Type), "hostname": otherHost.Server.Hostname}}, &empty)
+
+	if string(empty.Agents) != "[]" || len(empty.Errors) != 0 || !strings.Contains(empty.Message, "No agents matched") {
+		t.Fatalf("empty intersection did not return an empty successful result: %+v", empty)
+	}
+	var picked struct {
+		Agents []agents.Agent `json:"agents"`
+	}
+
+	a.Call("stop_agent", fixtures.Object{"selector": fixtures.Object{"ids": []string{other.ID, otherHost.ID}}}, &picked)
+
+	if len(picked.Agents) != 2 || picked.Agents[0].ID != otherHost.ID || picked.Agents[1].ID != other.ID {
+		t.Fatalf("ids selector did not stop exactly the listed agents: %+v", picked)
+	}
 
 	if string(empty.Agents) != "[]" || len(empty.Errors) != 0 || !strings.Contains(empty.Message, "No agents matched") {
 		t.Fatalf("empty intersection did not return an empty successful result: %+v", empty)
@@ -150,16 +163,19 @@ func TestStopAgentRejectsInvalidSelectorsAndKeepsUncertainOutcomesReadable(t *te
 
 	for _, input := range []fixtures.Object{
 		{}, {"selector": nil}, {"selector": fixtures.Object{}},
-		{"selector": fixtures.Object{"id": nil}},
-		{"selector": fixtures.Object{"id": "browser"}},
-		{"selector": fixtures.Object{"id": announced.ID, "version": nil}},
-		{"selector": fixtures.Object{"id": announced.ID, "type": ""}},
+		{"selector": fixtures.Object{"ids": nil}},
+		{"selector": fixtures.Object{"id": announced.ID}},
+		{"selector": fixtures.Object{"ids": []string{announced.ID}, "version": nil}},
+		{"selector": fixtures.Object{"ids": []string{announced.ID}, "type": ""}},
 		{"selector": fixtures.Object{"type": string(announced.Type), "version": " "}},
 		{"selector": fixtures.Object{"hostname": nil}},
 		{"selector": fixtures.Object{"hostname": ""}},
 		{"selector": fixtures.Object{"hostname": "https://remote-host"}},
-		{"selector": fixtures.Object{"id": announced.ID, "owner": "someone"}},
-		{"selector": fixtures.Object{"id": announced.ID}, "version": announced.Version},
+		{"selector": fixtures.Object{"ids": []string{announced.ID}, "owner": "someone"}},
+		{"selector": fixtures.Object{"ids": []string{announced.ID}}, "version": announced.Version},
+		{"selector": fixtures.Object{"ids": []string{}}},
+		{"selector": fixtures.Object{"ids": []string{announced.ID, announced.ID}}},
+		{"selector": fixtures.Object{"ids": []string{"browser"}}},
 		{"agent_id": announced.ID},
 	} {
 		_, err := a.Session.CallTool(a.Context, &mcp.CallToolParams{Name: "stop_agent", Arguments: input})
@@ -172,7 +188,7 @@ func TestStopAgentRejectsInvalidSelectorsAndKeepsUncertainOutcomesReadable(t *te
 		t.Fatalf("invalid requests dispatched %d controller commands", commands.Calls())
 	}
 	commands.FailNextStopAfterSave(errors.Join(agents.ErrUnknownAgent, context.DeadlineExceeded, errors.New("synthetic-backend-detail")))
-	input := fixtures.Object{"selector": fixtures.Object{"id": announced.ID}}
+	input := fixtures.Object{"selector": fixtures.Object{"ids": []string{announced.ID}}}
 
 	result, err := a.Session.CallTool(a.Context, &mcp.CallToolParams{Name: "stop_agent", Arguments: input})
 

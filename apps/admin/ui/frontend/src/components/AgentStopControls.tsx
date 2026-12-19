@@ -18,12 +18,14 @@ type Attempt = {
   saved?: Agent[];
 };
 
-export function AgentStopControls({ connection, credentials, selectedID, agent, available, onRefresh }: {
+export function AgentStopControls({ connection, credentials, selectedID, agent, available, onRefresh, checkedIDs = [], onSubmitted }: {
   connection: Connection; credentials: Session; selectedID?: string; agent?: Agent;
   available: boolean; onRefresh: () => void;
+  /** Agents picked in the list; stopping them sends one ids selector. */
+  checkedIDs?: string[]; onSubmitted?: () => void;
 }) {
   const { t } = useTranslation();
-  const [dialog, setDialog] = useState<{ credentials: Session; selectedID?: string }>();
+  const [dialog, setDialog] = useState<{ credentials: Session; selectedID?: string; ids?: string[] }>();
   const [attempt, setAttempt] = useState<Attempt>();
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState<ApiError['kind']>();
@@ -58,7 +60,7 @@ export function AgentStopControls({ connection, credentials, selectedID, agent, 
     try {
       const result = await stopAgents(connection.url, credentials, selector, controller.signal);
       if (!controller.signal.aborted && mutation.current === controller) {
-        setAttempt({ credentials, selector, result }); onRefresh();
+        setAttempt({ credentials, selector, result }); onRefresh(); onSubmitted?.();
       }
     } catch (cause) {
       if (!controller.signal.aborted && mutation.current === controller) {
@@ -89,12 +91,17 @@ export function AgentStopControls({ connection, credentials, selectedID, agent, 
   return <div className="agent-stop-controls">
     <div className="agent-stop-actions"><Button variant="secondary" className="danger-button" disabled={!canStop || Boolean(current)} onClick={() => setDialog({ credentials, selectedID })}>
       <Square size={14} aria-hidden="true" />{selectedID === undefined ? t($ => $.agents.stop.multiple) : t($ => $.agents.stop.single)}
-    </Button></div>
+    </Button>
+    {selectedID === undefined && checkedIDs.length > 0 && <Button variant="secondary" className="danger-button" disabled={!canStop || Boolean(current)}
+      onClick={() => setDialog({ credentials, ids: [...checkedIDs] })}>
+      <Square size={14} aria-hidden="true" />{t($ => $.agents.stop.selected, { count: checkedIDs.length })}
+    </Button>}</div>
     {current && <section className="notice agent-stop-results" aria-label={t($ => $.agents.stop.results)}>
       <h2>{t($ => $.agents.stop.results)}</h2>
-      <dl className="agent-stop-selector">{(['id', 'type', 'version', 'hostname'] as const).map(key => current.selector[key] && <div key={key}>
+      <dl className="agent-stop-selector">{(['type', 'version', 'hostname'] as const).map(key => current.selector[key] && <div key={key}>
         <dt>{t($ => $.agents.stop.filters[key])}</dt><dd><code>{current.selector[key]}</code></dd>
-      </div>)}</dl>
+      </div>)}
+      {current.selector.ids && <div><dt>{t($ => $.agents.stop.filters.ids)}</dt><dd>{current.selector.ids.map(id => <code key={id}>{id} </code>)}</dd></div>}</dl>
       <div role="status">
         {!current.result && !current.error && <p>{t($ => $.agents.stop.submitting)}</p>}
         {current.result && <p>{targets.length ? t($ => $.agents.stop.received) : t($ => $.agents.stop.noMatches)}</p>}
@@ -120,11 +127,58 @@ export function AgentStopControls({ connection, credentials, selectedID, agent, 
         </Button>}
       </div>
     </section>}
-    {dialog?.credentials === credentials && dialog.selectedID === selectedID && <AgentStopDialog selectedID={selectedID} submitting={Boolean(current)} available={canStop} onClose={dismiss} onSubmit={selector => void submit(selector)} />}
+    {dialog?.credentials === credentials && dialog.selectedID === selectedID && <AgentStopDialog selectedID={selectedID} ids={dialog.ids} submitting={Boolean(current)} available={canStop} onClose={dismiss} onSubmit={selector => void submit(selector)} />}
   </div>;
 }
 
-function AgentStopDialog({ selectedID, submitting, available, onClose, onSubmit }: {
+function AgentStopDialog({ selectedID, ids, submitting, available, onClose, onSubmit }: {
+  selectedID?: string; ids?: string[]; submitting: boolean; available: boolean; onClose: () => void; onSubmit: (selector: StopSelector) => void;
+}) {
+  if (ids) return <SelectedStopDialog ids={ids} submitting={submitting} available={available} onClose={onClose} onSubmit={onSubmit} />;
+  return <FilterStopDialog selectedID={selectedID} submitting={submitting} available={available} onClose={onClose} onSubmit={onSubmit} />;
+}
+
+function SelectedStopDialog({ ids, submitting, available, onClose, onSubmit }: {
+  ids: string[]; submitting: boolean; available: boolean; onClose: () => void; onSubmit: (selector: StopSelector) => void;
+}) {
+  const { t } = useTranslation();
+  const [confirmed, setConfirmed] = useState(false);
+  const selector: StopSelector = { ids };
+  const valid = validStopSelector(selector);
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (valid && confirmed && !submitting && available) onSubmit(selector);
+  }
+
+  return <Dialog open title={t($ => $.agents.stop.selectedTitle)} description={t($ => $.agents.stop.selectedDescription)} onClose={onClose}>
+    <form className="agent-stop-form" onSubmit={submit}>
+      <section className="agent-stop-results" aria-label={t($ => $.agents.stop.filters.ids)}>
+        <ul>{ids.map(id => <li key={id}><code>{id}</code></li>)}</ul>
+      </section>
+      <p className="form-hint">{t($ => $.agents.stop.drainNote)}</p>
+      {!valid && <p className="notice" role="alert">{t($ => $.agents.stop.errors.invalid_input)}</p>}
+      <StopConfirmation confirmed={confirmed} disabled={submitting || !valid} onChange={setConfirmed} />
+      <StopDialogActions ready={confirmed && valid && available} submitting={submitting} onClose={onClose} />
+    </form>
+  </Dialog>;
+}
+
+function StopConfirmation({ confirmed, disabled, onChange }: { confirmed: boolean; disabled: boolean; onChange: (confirmed: boolean) => void }) {
+  const { t } = useTranslation();
+  return <label className="agent-stop-confirmation"><input type="checkbox" checked={confirmed} disabled={disabled} onChange={event => onChange(event.target.checked)} />{t($ => $.agents.stop.confirm)}</label>;
+}
+
+function StopDialogActions({ ready, submitting, onClose }: { ready: boolean; submitting: boolean; onClose: () => void }) {
+  const { t } = useTranslation();
+  return <div className="dialog-actions"><Button variant="secondary" onClick={onClose}>{t($ => $.agents.stop.cancel)}</Button>
+    <Button type="submit" className="danger-button" disabled={!ready || submitting} aria-busy={submitting}>
+      {submitting && <LoaderCircle className="connection-form-spinner" size={16} aria-hidden="true" />}{submitting ? t($ => $.agents.stop.submitting) : t($ => $.agents.stop.submit)}
+    </Button>
+  </div>;
+}
+
+function FilterStopDialog({ selectedID, submitting, available, onClose, onSubmit }: {
   selectedID?: string; submitting: boolean; available: boolean; onClose: () => void; onSubmit: (selector: StopSelector) => void;
 }) {
   const { t } = useTranslation();
@@ -135,7 +189,7 @@ function AgentStopDialog({ selectedID, submitting, available, onClose, onSubmit 
   const [hostname, setHostname] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [invalid, setInvalid] = useState(false);
-  const selector: StopSelector = { ...(id ? { id } : {}), ...(type ? { type } : {}), ...(version ? { version } : {}), ...(hostname ? { hostname } : {}) };
+  const selector: StopSelector = { ...(id ? { ids: [id] } : {}), ...(type ? { type } : {}), ...(version ? { version } : {}), ...(hostname ? { hostname } : {}) };
   const valid = validStopSelector(selector);
 
   function submit(event: FormEvent) {
@@ -163,12 +217,8 @@ function AgentStopDialog({ selectedID, submitting, available, onClose, onSubmit 
       </>}
       <p className="form-hint">{t($ => $.agents.stop.drainNote)}</p>
       {invalid && <p className="notice" role="alert">{t($ => $.agents.stop.errors.invalid_input)}</p>}
-      <label className="agent-stop-confirmation"><input type="checkbox" checked={confirmed} disabled={submitting || !valid} onChange={event => setConfirmed(event.target.checked)} />{t($ => $.agents.stop.confirm)}</label>
-      <div className="dialog-actions"><Button variant="secondary" onClick={onClose}>{t($ => $.agents.stop.cancel)}</Button>
-        <Button type="submit" className="danger-button" disabled={!confirmed || !valid || submitting || !available} aria-busy={submitting}>
-          {submitting && <LoaderCircle className="connection-form-spinner" size={16} aria-hidden="true" />}{submitting ? t($ => $.agents.stop.submitting) : t($ => $.agents.stop.submit)}
-        </Button>
-      </div>
+      <StopConfirmation confirmed={confirmed} disabled={submitting || !valid} onChange={setConfirmed} />
+      <StopDialogActions ready={confirmed && valid && available} submitting={submitting} onClose={onClose} />
     </form>
   </Dialog>;
 }

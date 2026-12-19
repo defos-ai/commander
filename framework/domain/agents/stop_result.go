@@ -37,7 +37,7 @@ func (result StopResult) Validate() error {
 			return errors.New("invalid or duplicate agent stop failure")
 		}
 		switch failure.Error {
-		case "agent_not_found", "agent_stop_uncertain", "agent_stop_not_requested":
+		case "agent_not_found", "agent_not_matched", "agent_stop_uncertain", "agent_stop_not_requested":
 		default:
 			return errors.New("invalid agent stop failure code")
 		}

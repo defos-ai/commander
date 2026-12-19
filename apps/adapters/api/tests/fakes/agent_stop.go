@@ -25,7 +25,7 @@ func NewUncertainAgentStop(inventory agents.AgentStore) *UncertainAgentStop {
 
 func (c *UncertainAgentStop) StopAgents(ctx context.Context, selector agents.StopSelector) (agents.StopResult, error) {
 	c.calls.Add(1)
-	record, err := c.inventory.RequestStop(ctx, selector.ID, id.New(), time.Now().UTC())
+	record, err := c.inventory.RequestStop(ctx, selector.IDs[0], id.New(), time.Now().UTC())
 	if err != nil {
 		return agents.StopResult{}, err
 	}

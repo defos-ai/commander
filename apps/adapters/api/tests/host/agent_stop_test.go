@@ -24,7 +24,7 @@ func TestAgentStopThroughAPIDrainsItsWorkAndPreservesOtherAgents(t *testing.T) {
 	task = stack.AwaitWorking(t, operation.ID, task.ID)
 	path := "/api/v1/agents/stop"
 	agentPath := "/api/v1/agents/" + task.AgentID
-	input := models.StopAgentsRequest{Selector: models.StopSelectorRequest{ID: task.AgentID}}
+	input := models.StopAgentsRequest{Selector: models.StopSelectorRequest{IDs: []string{task.AgentID}}}
 
 	unauthenticated := stack.Request(t, http.MethodPost, path, input, func(request *http.Request) { request.Header.Del("Authorization") })
 	if unauthenticated.Status != http.StatusUnauthorized {
@@ -43,15 +43,19 @@ func TestAgentStopThroughAPIDrainsItsWorkAndPreservesOtherAgents(t *testing.T) {
 		{path, struct{}{}},
 		{path, map[string]any{"selector": nil}},
 		{path, map[string]any{"selector": map[string]any{}}},
-		{path, map[string]any{"selector": map[string]any{"id": "invalid"}}},
-		{path, map[string]any{"selector": map[string]any{"id": task.AgentID, "version": ""}}},
-		{path, map[string]any{"selector": map[string]any{"id": task.AgentID, "version": nil}}},
-		{path, map[string]any{"selector": map[string]any{"id": task.AgentID, "hostname": ""}}},
-		{path, map[string]any{"selector": map[string]any{"id": task.AgentID, "hostname": nil}}},
+		{path, map[string]any{"selector": map[string]any{"ids": []string{task.AgentID}, "version": ""}}},
+		{path, map[string]any{"selector": map[string]any{"ids": []string{task.AgentID}, "version": nil}}},
+		{path, map[string]any{"selector": map[string]any{"ids": []string{task.AgentID}, "hostname": ""}}},
+		{path, map[string]any{"selector": map[string]any{"ids": []string{task.AgentID}, "hostname": nil}}},
 		{path, map[string]any{"selector": map[string]any{"hostname": "invalid host"}}},
-		{path, map[string]any{"selector": map[string]any{"id": nil, "type": "producer"}}},
+		{path, map[string]any{"selector": map[string]any{"ids": []string{"producer-agent-00000001"}, "type": nil}}},
 		{path, map[string]any{"selector": map[string]any{"type": "producer", "unknown": "value"}}},
-		{path, map[string]any{"selector": map[string]any{"id": task.AgentID}, "force": true}},
+		{path, map[string]any{"selector": map[string]any{"ids": []string{task.AgentID}}, "force": true}},
+		{path, map[string]any{"selector": map[string]any{"ids": []string{}}}},
+		{path, map[string]any{"selector": map[string]any{"ids": nil}}},
+		{path, map[string]any{"selector": map[string]any{"ids": []string{task.AgentID, task.AgentID}}}},
+		{path, map[string]any{"selector": map[string]any{"ids": []string{"invalid"}}}},
+		{path, map[string]any{"selector": map[string]any{"id": task.AgentID}}},
 		{path, json.RawMessage(`null`)},
 		{path, []any{}},
 	} {
@@ -133,10 +137,11 @@ func TestAgentStopThroughAPIDrainsItsWorkAndPreservesOtherAgents(t *testing.T) {
 	if nonmatching.Status != "ready" || nonmatching.Version != "v2.0.0" || nonmatching.StopCommandID != "" {
 		t.Fatalf("version-filtered stop touched a different version: %+v", nonmatching)
 	}
-	missingInput := models.StopAgentsRequest{Selector: models.StopSelectorRequest{ID: "producer-agent-ffffffff"}}
+	missingInput := models.StopAgentsRequest{Selector: models.StopSelectorRequest{IDs: []string{"producer-agent-ffffffff"}}}
 	missing := decodeSharing[models.StopAgentsResponse](t, stack.Request(t, http.MethodPost, path, missingInput), http.StatusOK)
-	if missing.Items == nil || len(missing.Items) != 0 || len(missing.Errors) != 0 {
-		t.Fatalf("no matches did not return an empty result: %+v", missing)
+	if missing.Items == nil || len(missing.Items) != 0 || len(missing.Errors) != 1 ||
+		missing.Errors[0] != (models.AgentStopErrorResponse{ID: "producer-agent-ffffffff", Error: "agent_not_matched"}) {
+		t.Fatalf("an unknown id was not reported as unmatched: %+v", missing)
 	}
 	for _, literal := range []string{"stable", "latest"} {
 		selection := models.StopAgentsRequest{Selector: models.StopSelectorRequest{Version: literal}}
@@ -160,7 +165,7 @@ func TestAgentStopUncertaintyIsSanitizedAndReadableWithoutRetry(t *testing.T) {
 	commands := fakes.NewUncertainAgentStop(inventory)
 	server := hostfixtures.NewAgentStopAPI(t, inventory, commands)
 	path := "/api/v1/agents/" + record.ID
-	input := models.StopAgentsRequest{Selector: models.StopSelectorRequest{ID: record.ID}}
+	input := models.StopAgentsRequest{Selector: models.StopSelectorRequest{IDs: []string{record.ID}}}
 
 	response := server.Request(t, http.MethodPost, "/api/v1/agents/stop", hostfixtures.JSONBody(t, input))
 

@@ -35,9 +35,10 @@ launch result's `agent_id` for later stop requests.
 
 ## Stop an instance or group
 
-In Admin, open an agent and choose **Stop agent**, or choose **Stop agents** in
-the list and enter exact ID, type, version or hostname filters. Review the
-criteria and confirm the request. List search does not select which agents stop.
+In Admin, open an agent and choose **Stop agent**. To stop several agents, check
+them in the list and choose **Stop selected**, or choose **Stop agents** and enter
+exact ID, type, version or hostname filters. Review the agents or criteria and
+confirm the request. List search alone does not select which agents stop.
 
 With MCP, call `stop_agent`, for example:
 
@@ -46,8 +47,11 @@ With MCP, call `stop_agent`, for example:
 ```
 
 The HTTP API accepts the same body at `POST /api/v1/agents/stop`. Supply at least
-one filter; all supplied filters must match. Use `{"selector":{"id":"browser-agent-0123abcd"}}`
-for one instance. A version-only selector can match several agent types.
+one filter; all supplied filters must match. List up to 100 agent IDs in `ids`, for example
+`{"selector":{"ids":["browser-agent-0123abcd","nuclei-check-agent-89abcdef"]}}`;
+use one entry for a single instance. Each listed ID that matches no current agent
+is reported as `agent_not_matched`.
+A version-only selector can match several agent types.
 
 The controller captures matching instances once. Later instances are unaffected.
 Here, `stable` and `latest` are literal reported version values; they do not

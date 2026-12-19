@@ -29,7 +29,7 @@ test('stop an agent by exact ID and distinguish accepted shutdown from confirmed
   await expect(results.getByRole('listitem').getByText(snapshots.ready.id, { exact: true })).toBeVisible();
   await expect(results.getByText('Stop requested', { exact: true })).toBeVisible();
   await expect(results.getByText('Stopped', { exact: true })).toHaveCount(0);
-  expect(responses.submissions).toEqual([{ selector: { id: snapshots.ready.id } }]);
+  expect(responses.submissions).toEqual([{ selector: { ids: [snapshots.ready.id] } }]);
 
   responses.save(snapshots.stopped);
   await results.getByRole('button', { name: 'Read saved state', exact: true }).click();

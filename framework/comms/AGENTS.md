@@ -46,10 +46,12 @@
   immutable saves reuse their request identity while the action is active.
   Controller replies follow saved-claim validation and durable persistence.
   This does not extend adapter mutation replay or authorize rerunning an action.
-- `agents.stop` carries `StopAgentsCommand.Selector`, never an adapter-selected
-  list of IDs. Its `agents.StopSelector` accepts exact ID/type/version/hostname
-  criteria. The controller captures matching instances and returns `StopResult`
-  with accepted agents and per-agent error codes. A new submission reevaluates
+- `agents.stop` carries `StopAgentsCommand.Selector`, never a match set computed
+  by an adapter. Its `agents.StopSelector` accepts exact type/version/hostname
+  criteria and an operator-supplied `IDs` list (`ids` on the wire).
+  The controller captures matching instances once and returns `StopResult` with
+  accepted agents and per-agent error codes, including listed IDs it could not
+  match. A new submission reevaluates
   current inventory; never automatically retry an uncertain selector command.
 - `AssignTaskCommand.Selector` uses `operations.TaskSelector` for an optional
   hostname filter, separate from its action name and action input. The controller

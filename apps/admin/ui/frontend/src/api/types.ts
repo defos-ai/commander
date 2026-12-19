@@ -65,7 +65,8 @@ export interface TaskSelector {
 }
 
 export interface StopSelector {
-  id?: string;
+  /** Any of these agent IDs (1-100, unique); a single agent is a one-entry list. */
+  ids?: string[];
   type?: string;
   version?: string;
   hostname?: string;

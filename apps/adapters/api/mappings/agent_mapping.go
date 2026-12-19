@@ -62,7 +62,7 @@ func ToAgentResponses(agents []agents.Agent) []models.AgentResponse {
 }
 
 func ToStopSelector(request models.StopSelectorRequest) agents.StopSelector {
-	return agents.StopSelector{ID: request.ID, Type: agents.AgentType(request.Type), Version: request.Version, Hostname: request.Hostname}
+	return agents.StopSelector{IDs: request.IDs, Type: agents.AgentType(request.Type), Version: request.Version, Hostname: request.Hostname}
 }
 
 func ToStopAgentsResponse(result agents.StopResult) models.StopAgentsResponse {
