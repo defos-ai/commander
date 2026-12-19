@@ -79,9 +79,10 @@ Read the [agent guide](../AGENTS.md) and [root guide](../../../AGENTS.md) first.
   [releaseworkflow](internal/releaseworkflow/contract.go): exactly one `version`
   input defaulting to `latest`, run name `Release agent <version>`, a
   branch-only `resolve` job, a tag-only `prepare` job starting with
-  `Verify release tag` and running the pinned `defos-ai/gh-actions` release-version
+  `Verify release tag` and running the local release-version
   source check, and every other job behind `prepare`. Generated sources must
-  also keep `bump-version.yml`. Before dispatch, create the lightweight version
+  also keep `bump-version.yml` and the unmodified `.github/actions` release
+  actions Builder embeds. Before dispatch, create the lightweight version
   tag on the approved commit or accept an existing one there (the repository's
   own bump may have created it); a tag elsewhere fails and is never moved.
   Dispatch `make-release.yml` on the tag with only `version`. The tag pins the

@@ -6,8 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/defos-ai/commander/apps/agents/builder/internal/releaseworkflow"
 	"github.com/defos-ai/commander/apps/agents/builder/tests/fakes"
 )
 
@@ -33,7 +35,7 @@ func generatedBuild(t *testing.T, config *fakes.GitConfig) {
 	config.Framework = filepath.Clean(filepath.Join(filepath.Dir(file), "../../../../../framework"))
 	config.RealGo, config.ModuleCache, config.GoCache = tool, paths["GOMODCACHE"], paths["GOCACHE"]
 	config.BuildSource = t.TempDir()
-	for name, data := range map[string]string{
+	files := map[string]string{
 		"go.mod":   "module example.invalid/workspace-demo-agent\n\ngo 1.26.7\n\nrequire github.com/defos-ai/commander/framework v0.0.0-00010101000000-000000000000\n",
 		"agent.go": generatedAgent, "agent_test.go": generatedAgentTest,
 		"cmd/main.go": "package main\nimport generated \"example.invalid/workspace-demo-agent\"\nfunc main() { _ = generated.AgentType }\n",
@@ -44,7 +46,15 @@ func generatedBuild(t *testing.T, config *fakes.GitConfig) {
 		".github/workflows/bump-version.yml": BumpWorkflow,
 		".github/workflows/test.yml":         "name: Local fixture test\n", ".github/workflows/build-binaries.yml": "name: Local fixture binaries\n",
 		".github/workflows/push.yml": "name: Local fixture image\n", ".github/workflows/push-stable.yml": "name: Local fixture stable\n",
-	} {
+	}
+	for _, name := range releaseworkflow.ActionFiles() {
+		data, err := releaseworkflow.Actions.ReadFile(strings.TrimPrefix(name, ".github/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(data)
+	}
+	for name, data := range files {
 		path := filepath.Join(config.BuildSource, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)

@@ -16,7 +16,7 @@ release instructions and version index; `note-vX.Y.Z.md` files own versioned not
   gets the next patch tag; Make release has one `version` input defaulting to
   `latest` and publishes only from its run on the version tag. Its `prepare` job
   blocks the release without the note, with any internal `go.mod` requirement
-  on another version, or without every module tag on the commit. Only this
+  on another version, or with a module tag on another commit; it publishes the module tags. Only this
   directory, `go.mod`/`go.sum` and `go.work(.sum)` may name the version; keep
   `vX.Y.Z` placeholders elsewhere.
 

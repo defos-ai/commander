@@ -37,7 +37,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
       - id: version
-        uses: defos-ai/gh-actions/version-tags@v0.1.0
+        uses: ./.github/actions/version-tags
         with:
           command: resolve
           version: ${{ inputs.version }}
@@ -65,7 +65,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: defos-ai/gh-actions/release-version@v0.1.0
+      - uses: ./.github/actions/release-version
         with:
           command: source
           version: ${{ inputs.version }}
@@ -121,8 +121,9 @@ jobs:
             tags+=("${directory#./}/$VERSION")
           done <<< "$modules"
 
-          # Bump version or Make release usually created these tags already.
-          # Accept tags on this commit, add missing ones, never move any.
+          # Bump version creates only the root tag; module tags are published
+          # here, so Go modules only get released versions. Accept tags already
+          # on this commit, add missing ones, never move any.
           git fetch --quiet --force --tags origin
           refs=()
           for tag in "${tags[@]}"; do

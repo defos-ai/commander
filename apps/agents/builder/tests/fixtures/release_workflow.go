@@ -18,7 +18,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
       - id: version
-        uses: defos-ai/gh-actions/version-tags@v0.1.0
+        uses: ./.github/actions/version-tags
         with:
           command: resolve
           version: ${{ inputs.version }}
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-      - uses: defos-ai/gh-actions/release-version@v0.1.0
+      - uses: ./.github/actions/release-version
         with:
           command: source
           version: ${{ inputs.version }}
@@ -114,7 +114,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-      - uses: defos-ai/gh-actions/version-tags@v0.1.0
+      - uses: ./.github/actions/version-tags
         with:
           command: push
 `

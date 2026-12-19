@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -16,10 +15,8 @@ const runName = "Release agent ${{ inputs.version }}"
 
 const tagGuard = `test "$GITHUB_REF" = "refs/tags/$VERSION"`
 
-// Shared release actions are pinned to an exact version tag of defos-ai/gh-actions.
-const sharedActions = "defos-ai/gh-actions/"
-
-var exactVersion = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+// Release actions live in the generated repository; ValidateAction checks their files.
+const localActions = "./.github/actions/"
 
 type workflow struct {
 	RunName string `yaml:"run-name"`
@@ -60,22 +57,22 @@ func Validate(data []byte) error {
 	value, decoded := decodeWorkflow(data)
 	if !decoded || value.RunName != runName || !hasDispatchInput(value) || !hasReleaseJobs(value.Jobs) ||
 		!hasResolve(value.Jobs["resolve"]) || !hasTagGuard(value.Jobs["prepare"]) ||
-		!jobsRequirePrepare(value.Jobs) || !pinsSharedActions(value.Jobs) {
+		!jobsRequirePrepare(value.Jobs) {
 		return invalid
 	}
 	return nil
 }
 
 // ValidateBump checks bump-version.yml: every push to main is tagged by the
-// shared version-tags action.
+// local version-tags action.
 func ValidateBump(data []byte) error {
 	value, decoded := decodeWorkflow(data)
 	push, exists := value.On["push"]
 	if decoded && exists && len(value.On) == 1 && slices.Equal(push.Branches, []string{"main"}) &&
-		pinsSharedActions(value.Jobs) && tagsPushes(value.Jobs) {
+		tagsPushes(value.Jobs) {
 		return nil
 	}
-	return errors.New("bump-version.yml must tag every push to main with defos-ai/gh-actions/version-tags pinned to an exact version")
+	return errors.New("bump-version.yml must tag every push to main with the local version-tags action")
 }
 
 func tagsPushes(jobs map[string]job) bool {
@@ -92,7 +89,7 @@ func tagsPushes(jobs map[string]job) bool {
 	return false
 }
 
-// runsSharedAction reports whether step unconditionally runs the pinned shared
+// runsSharedAction reports whether step unconditionally runs the local release
 // action with exactly the given inputs.
 func runsSharedAction(step step, action string, with map[string]string) bool {
 	return sharedAction(step.Uses) == action && step.If == "" && step.ContinueOnError.Kind == 0 && maps.Equal(step.With, with)
@@ -132,7 +129,7 @@ func hasReleaseJobs(jobs map[string]job) bool {
 }
 
 // hasResolve requires the branch-only job that resolves the version with the
-// shared version-tags action before starting the release on its tag.
+// local version-tags action before starting the release on its tag.
 func hasResolve(resolve job) bool {
 	if resolve.If != "github.ref_type == 'branch'" || resolve.Needs.Kind != 0 || resolve.ContinueOnError.Kind != 0 {
 		return false
@@ -143,7 +140,7 @@ func hasResolve(resolve job) bool {
 }
 
 // hasTagGuard requires prepare to run only on tags, without dependencies,
-// starting with the unconditional release tag check and running the shared
+// starting with the unconditional release tag check and running the local
 // source check.
 func hasTagGuard(prepare job) bool {
 	if prepare.If != "github.ref_type == 'tag'" || prepare.Needs.Kind != 0 || prepare.ContinueOnError.Kind != 0 ||
@@ -216,31 +213,11 @@ func dependsOnPrepare(name string, jobs map[string]job, states map[string]uint8)
 	return true
 }
 
-// pinsSharedActions requires every defos-ai/gh-actions reference to name an
-// exact vMAJOR.MINOR.PATCH tag.
-func pinsSharedActions(jobs map[string]job) bool {
-	for _, job := range jobs {
-		if strings.HasPrefix(job.Uses, sharedActions) {
-			return false
-		}
-		for _, step := range job.Steps {
-			if strings.HasPrefix(step.Uses, sharedActions) && sharedAction(step.Uses) == "" {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// sharedAction returns the action name of a defos-ai/gh-actions/<name>@vX.Y.Z
+// sharedAction returns the action name of a ./.github/actions/<name>
 // reference, or "" for anything else.
 func sharedAction(uses string) string {
-	reference, found := strings.CutPrefix(uses, sharedActions)
-	if !found {
-		return ""
-	}
-	name, version, found := strings.Cut(reference, "@")
-	if !found || name == "" || strings.Contains(name, "/") || !exactVersion.MatchString(version) {
+	name, found := strings.CutPrefix(uses, localActions)
+	if !found || name == "" || strings.ContainsAny(name, "/@") {
 		return ""
 	}
 	return name

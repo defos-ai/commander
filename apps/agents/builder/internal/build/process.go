@@ -78,9 +78,9 @@ framework/agent/manifest package. The generated
 manifest must describe the agent's responsibilities and action names/descriptions.
 Preserve make-release.yml's single version input (default latest), version run-name,
 branch-only resolve job, tag-only prepare job whose first step is Verify release tag,
-the defos-ai/gh-actions release-version source check and prepare dependencies. Keep
-bump-version.yml, which tags every push to main, and keep every defos-ai/gh-actions
-reference pinned to its exact version tag; do not vendor those scripts. Write the first
+the local release-version source check and prepare dependencies. Keep
+bump-version.yml, which tags every push to main, and keep the release actions in
+.github/actions unchanged; the host rejects any edit to them. Write the first
 release note as docs/releases/note-v0.1.0.md (the first tag bump-version creates) and
 remove the template's own notes; never write the release version anywhere else.
 Every checkout uses github.sha.

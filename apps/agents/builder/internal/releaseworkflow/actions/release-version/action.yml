@@ -1,0 +1,35 @@
+name: Release version checks
+description: >-
+  Block a release whose version disagrees with its tag. source checks the
+  checked-out source and tags; assets checks built executables and agent.yaml;
+  image checks image version labels. See release-version.sh for each rule.
+inputs:
+  command:
+    description: source, assets or image
+    required: true
+  version:
+    description: The release version, vMAJOR.MINOR.PATCH.
+    required: true
+  arguments:
+    description: >-
+      source: extra package tags separated by spaces; assets: the asset
+      directory; image: the image reference.
+    required: false
+    default: ''
+  token:
+    description: Token for tag and branch checks (source).
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        VERSION: ${{ inputs.version }}
+        ARGUMENTS: ${{ inputs.arguments }}
+        GH_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        read -r -a arguments <<< "$ARGUMENTS"
+        bash "$GITHUB_ACTION_PATH/release-version.sh" "$COMMAND" "$VERSION" "${arguments[@]}"

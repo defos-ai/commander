@@ -2,8 +2,9 @@
 
 Commander and every module in [go.work](../../go.work) share one stable
 `v0.X.Y` or `v1.X.Y` version. The version tag is its only source: every push
-to `main` gets the next patch tag (`vX.Y.Z` plus `<module-directory>/vX.Y.Z`
-for each module), and **Make release** publishes a tagged version.
+to `main` gets the next patch tag `vX.Y.Z`, and **Make release** publishes a
+tagged version, adding `<module-directory>/vX.Y.Z` for each module. Go modules
+therefore only get released versions.
 
 ## Release notes
 
@@ -65,14 +66,14 @@ Merge that commit to `main`. For a patch version, its push gets the version tag.
 5. Confirm the root release is **Latest** and the expected images have `stable` tags.
 
 The tag run fails before building when `docs/releases/note-<version>.md` is
-missing, a `go.mod` requires another Commander version, a module tag is missing
-or on another commit, a workflow input defaults to a version, or the version is
+missing, a `go.mod` requires another Commander version, a module tag already
+points at another commit, a workflow input defaults to a version, or the version is
 written outside `docs/releases/`, `go.mod`, `go.sum` and `go.work`. Fix it in a
 new commit and release that commit's version; tags never move.
 
 [Bump version](../../.github/workflows/bump-version.yml) and Make release use the
-shared [defos-ai/gh-actions](https://github.com/defos-ai/gh-actions) version-tags and
-release-version actions. Do not create tags manually or trigger individual
+[version-tags](../../.github/actions/version-tags) and
+[release-version](../../.github/actions/release-version) actions. Do not create tags manually or trigger individual
 publishing workflows.
 
 ### If a job fails

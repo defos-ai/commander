@@ -49,13 +49,14 @@ The user's current instructions take precedence over repository guidance.
 - Follow [releases](docs/releases/README.md) to prepare one version across all modules,
   update requirements and release notes, and publish.
 - The version tag is the only source of a release version. `bump-version.yml`
-  tags every push to `main` with the next patch (root and every go.work module
-  tag on one commit). `make-release.yml` has exactly one input, `version`,
+  tags every push to `main` with the next root patch tag; Make release publishes
+  the go.work module tags, so modules only get released versions. `make-release.yml` has exactly one input, `version`,
   defaulting to `latest`; its branch run only resolves/tags the version and
   dispatches itself on the tag, where `prepare` blocks the release without
   `docs/releases/note-<version>.md`, with unbumped internal requirements or
-  missing module tags. Both use pinned `defos-ai/gh-actions` actions; never vendor
-  their scripts, give workflow inputs version defaults, write the version outside
+  module tags on another commit. Both use the release actions in `.github/actions`, which
+  Builder embeds for generated agents (keep both copies identical); never
+  give workflow inputs version defaults, write the version outside
   `docs/releases/` and Go module files, or move tags.
 - Release publishing runs through `make-release.yml` after all suites in
   `test-release.yml` and native build checks succeed for the same commit.

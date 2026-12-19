@@ -100,6 +100,15 @@ func readReleaseSources(ctx context.Context, root *os.Root) ([]byte, error) {
 			}
 		}
 	}
+	for _, name := range releaseworkflow.ActionFiles() {
+		data, err := readReleaseFile(root, name, 1<<20)
+		if err != nil {
+			return nil, fmt.Errorf("release validation requires a nonempty regular %s of at most 1 MiB", name)
+		}
+		if err := releaseworkflow.ValidateAction(name, data); err != nil {
+			return nil, err
+		}
+	}
 	return agentSource, nil
 }
 

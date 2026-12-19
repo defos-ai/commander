@@ -221,7 +221,7 @@ func TestReleaseAgentWithholdsPackageForFailedOrUnverifiedRelease(t *testing.T) 
 }
 
 func TestReleaseAgentGuardsDispatchAndUsesOnlyManagedToken(t *testing.T) {
-	for _, scenario := range []string{"missing managed token", "missing execution", "invalid repository", "moving default branch", "workflow guard missing", "legacy request inputs", "extra workflow input", "version default", "unpinned shared action", "prepare runs on branches", "job waits for resolve", "version tag targets different commit", "cancelled"} {
+	for _, scenario := range []string{"missing managed token", "missing execution", "invalid repository", "moving default branch", "workflow guard missing", "legacy request inputs", "extra workflow input", "version default", "remote release action", "prepare runs on branches", "job waits for resolve", "version tag targets different commit", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := fixtures.NewRelease(t)
 			t.Setenv("GITHUB_TOKEN", "ambient-token-must-not-enable-release")
@@ -252,9 +252,9 @@ func TestReleaseAgentGuardsDispatchAndUsesOnlyManagedToken(t *testing.T) {
 				f.HTTP.Change(func(state *fakes.ReleaseState) {
 					state.Workflow = strings.Replace(state.Workflow, "default: latest}", "default: v0.1.0}", 1)
 				})
-			case "unpinned shared action":
+			case "remote release action":
 				f.HTTP.Change(func(state *fakes.ReleaseState) {
-					state.Workflow = strings.Replace(state.Workflow, "release-version@v0.1.0", "release-version@main", 1)
+					state.Workflow = strings.Replace(state.Workflow, "./.github/actions/release-version", "example.invalid/actions/release-version@v1.0.0", 1)
 				})
 			case "prepare runs on branches":
 				f.HTTP.Change(func(state *fakes.ReleaseState) {

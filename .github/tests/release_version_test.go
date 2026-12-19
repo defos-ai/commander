@@ -1,6 +1,7 @@
 package release_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -36,7 +37,8 @@ type releaseWorkflow struct {
 	Jobs map[string]releaseJob
 }
 
-var sharedAction = regexp.MustCompile(`^defos-ai/gh-actions/[a-z-]+@v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+// Release actions are local; Builder embeds the same files for generated agents.
+const localActions = "./.github/actions/"
 
 func TestCIReleaseRunsOnVersionTag(t *testing.T) {
 	var release releaseWorkflow
@@ -48,7 +50,7 @@ func TestCIReleaseRunsOnVersionTag(t *testing.T) {
 	}
 	resolve, prepare := release.Jobs["resolve"], release.Jobs["prepare"]
 	if resolve.If != "github.ref_type == 'branch'" || !runsAction(resolve.Steps, "version-tags", "resolve") {
-		t.Error("resolve must run only on a branch and resolve the version with the shared action")
+		t.Error("resolve must run only on a branch and resolve the version with the local action")
 	}
 	if prepare.If != "github.ref_type == 'tag'" || prepare.Needs.Kind != 0 || len(prepare.Steps) == 0 ||
 		prepare.Steps[0].Name != "Verify release tag" || prepare.Steps[0].If != "" ||
@@ -56,7 +58,7 @@ func TestCIReleaseRunsOnVersionTag(t *testing.T) {
 		t.Error("prepare must run only on a tag and first verify that it is the version tag")
 	}
 	if !runsAction(prepare.Steps, "release-version", "source") {
-		t.Error("prepare must block releases through the shared release-version source check")
+		t.Error("prepare must block releases through the local release-version source check")
 	}
 	for name := range release.Jobs {
 		if name != "resolve" && !needsPrepare(t, release.Jobs, name, map[string]int{}) {
@@ -94,22 +96,29 @@ func TestCIReleaseWorkflowsUseTagsOnly(t *testing.T) {
 		if strings.Contains(text, "refs/heads/{0}") {
 			t.Errorf("%s: release publishers must require the version tag, not a branch", file)
 		}
-		var workflow releaseWorkflow
-		readCIYAML(t, "..", strings.TrimPrefix(file, "../"), &workflow)
-		for name, job := range workflow.Jobs {
-			for _, step := range job.Steps {
-				if strings.HasPrefix(step.Uses, "defos-ai/gh-actions/") && !sharedAction.MatchString(step.Uses) {
-					t.Errorf("%s job %s: pin %s to an exact version tag", file, name, step.Uses)
-				}
-			}
+	}
+}
+
+func TestCIReleaseActionsMatchBuilder(t *testing.T) {
+	builder := "../../apps/agents/builder/internal/releaseworkflow/actions"
+	for _, name := range []string{"version-tags/action.yml", "version-tags/version-tags.sh", "release-version/action.yml", "release-version/release-version.sh"} {
+		local, err := os.ReadFile(filepath.Join("../actions", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		embedded, err := os.ReadFile(filepath.Join(builder, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(local, embedded) {
+			t.Errorf(".github/actions/%s differs from Builder's copy for generated agents", name)
 		}
 	}
 }
 
 func runsAction(steps []releaseStep, action, command string) bool {
 	return slices.ContainsFunc(steps, func(step releaseStep) bool {
-		name, _, _ := strings.Cut(strings.TrimPrefix(step.Uses, "defos-ai/gh-actions/"), "@")
-		return sharedAction.MatchString(step.Uses) && name == action && step.If == "" && step.With["command"] == command
+		return step.Uses == localActions+action && step.If == "" && step.With["command"] == command
 	})
 }
 

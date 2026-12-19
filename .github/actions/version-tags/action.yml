@@ -1,0 +1,35 @@
+name: Version tags
+description: >-
+  Tag a pushed commit with the next patch version, or resolve the version Make
+  release publishes. Run after actions/checkout with fetch-depth 0 and push
+  credentials (contents: write).
+inputs:
+  command:
+    description: push or resolve
+    required: true
+  version:
+    description: For resolve, latest or vMAJOR.MINOR.PATCH.
+    required: false
+    default: ''
+outputs:
+  version:
+    description: The created (push) or resolved (resolve) version; empty when push tagged nothing.
+    value: ${{ steps.tags.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: tags
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        REQUESTED: ${{ inputs.version }}
+      run: |
+        case "$COMMAND" in
+          push) version=$(bash "$GITHUB_ACTION_PATH/version-tags.sh" push) ;;
+          resolve) version=$(bash "$GITHUB_ACTION_PATH/version-tags.sh" resolve "$REQUESTED") ;;
+          *) echo "version-tags: command must be push or resolve" >&2; exit 1 ;;
+        esac
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        if [[ -n "$version" ]]; then
+          echo "Version $version on $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+        fi

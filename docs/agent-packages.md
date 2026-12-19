@@ -125,8 +125,8 @@ The version tag is the release's only version source. The example agent's
 it resolves (and for a new minor or major version, creates) the tag and starts
 the release on that tag. The tag run is blocked without
 `docs/releases/note-<version>.md`, and the built binaries, `agent.yaml` and
-image label must carry the version. Both use the pinned
-[defos-ai/gh-actions](https://github.com/defos-ai/gh-actions) actions; Builder's
+image label must carry the version. Both use the release
+actions in the agent's `.github/actions`, which Builder requires to be unmodified; Builder's
 `release-agent` tags the approved commit and dispatches the same workflow on it.
 
 Build, test and generate metadata from the same revision. Keep the release as a
