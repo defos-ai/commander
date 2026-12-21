@@ -366,6 +366,11 @@ changes must not rename an existing launch.
   dynamic `commander-spawner` ownership from static infrastructure workloads.
   Do not attach children to the spawner Pod with owner references or use
   cross-namespace owner references. Namespace permissions cannot enforce labels.
+- [`BuildPod`](runtimes/kubernetes/pod.go) labels every child with
+  `AgentTypeLabel` (`ai.defos.commander.agent-type`) from the manifest type and
+  refuses a type that is not a label value, so NetworkPolicies can rely on it.
+  [Recovery](runtimes/kubernetes/record.go) also accepts an intent saved without
+  that label and keeps inspecting its unlabeled Pod; never relabel adopted Pods.
 - Builder support is deferred. Reject the official Builder package before Create
   until its workspace and namespace contract is implemented. Do not extend the shared agent Secret or
   grant additional privileges as an implicit workaround.

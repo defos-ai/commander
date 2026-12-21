@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"reflect"
 	"time"
 	"unicode/utf8"
@@ -56,10 +57,19 @@ func (m *Manager) readRecord(ctx context.Context, requestID, reference string) (
 		return record{}, true, errors.New("launch request already belongs to a different package")
 	}
 	desired, err := BuildPod(m.config.Pod, saved.spec())
-	if err != nil || !sameJSON(saved.Pod, desired) {
+	if err != nil || !sameJSON(saved.Pod, desired) && !sameJSON(saved.Pod, withoutAgentTypeLabel(desired)) {
 		return record{}, true, errors.New("recorded Kubernetes Pod differs from spawner configuration")
 	}
 	return saved, true, nil
+}
+
+// withoutAgentTypeLabel returns the intent an earlier spawner saved before
+// AgentTypeLabel existed, so upgrades keep reconciling those in-flight launches
+// against their unlabeled Pods. Remove once no such checkpoints can remain.
+func withoutAgentTypeLabel(pod Pod) Pod {
+	pod.Metadata.Labels = maps.Clone(pod.Metadata.Labels)
+	delete(pod.Metadata.Labels, AgentTypeLabel)
+	return pod
 }
 
 // The caller holds Manager.mu. Only a confirmed save grants this host activation

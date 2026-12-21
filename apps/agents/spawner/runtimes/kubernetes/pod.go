@@ -15,6 +15,10 @@ import (
 
 const SchedulingGate = "ai.defos.commander/launch"
 
+// AgentTypeLabel carries the manifest type so NetworkPolicies can select
+// children by agent kind. Pods launched before this label existed lack it.
+const AgentTypeLabel = "ai.defos.commander.agent-type"
+
 type Metadata struct {
 	Name              string            `json:"name,omitempty"`
 	Namespace         string            `json:"namespace,omitempty"`
@@ -152,6 +156,7 @@ func BuildPod(config Config, spec Spec) (Pod, error) {
 			"ai.defos.commander.spawn-owner":   spec.Owner,
 			"ai.defos.commander.spawn-request": requestLabel,
 			"ai.defos.commander.agent-id":      spec.AgentID,
+			AgentTypeLabel:                     spec.AgentType,
 		},
 		Annotations: map[string]string{
 			"ai.defos.commander.spawn-request": spec.RequestID,
@@ -169,6 +174,9 @@ func validatePodLaunch(spec Spec) error {
 	kind, valid := id.RuntimeType(spec.AgentID, id.Agent)
 	if !valid || kind != strings.TrimSuffix(spec.AgentType, "-agent") {
 		return errors.New("Kubernetes launch agent ID must match the manifest type")
+	}
+	if len(spec.AgentType) > 63 || !podDNSLabelPattern.MatchString(spec.AgentType) {
+		return errors.New("Kubernetes launch manifest type must be a valid label value")
 	}
 	ref, err := packages.ParseReference(spec.Package)
 	if err != nil || ref.String() != spec.Package {
