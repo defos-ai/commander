@@ -68,6 +68,10 @@ compatible images. Include any ServiceAccount pull Secret references in the
 configured list so admission matches the launch policy. Child API-token mounting
 is disabled. The official Builder package is not supported in Kubernetes yet.
 
+Each child Pod carries the label `ai.defos.commander.agent-type` set to its package
+manifest `type` (for example `inspector-agent`); select it in NetworkPolicies to
+admit one kind of agent. Pods launched by earlier spawner versions lack it.
+
 ### During a mission
 
 With multiple spawners, [choose the executor](../../../docs/features/agents.md#choose-a-spawner)
