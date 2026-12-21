@@ -141,6 +141,18 @@ check_source() {
     done < <(module_directories | sed "s#\$#/$version#"; printf '%s\n' "$@")
 }
 
+# Downloaded artifacts lose the executable bit, so run a private copy.
+run_executable() {
+    local file=$1 copy status=0
+    shift
+    copy=$(mktemp)
+    cp "$file" "$copy"
+    chmod +x "$copy"
+    "$copy" "$@" || status=$?
+    rm -f "$copy"
+    return "$status"
+}
+
 check_assets() {
     [[ $# -eq 1 ]] || usage
     local dir=$1
@@ -162,7 +174,7 @@ check_assets() {
     [[ $count -gt 0 ]] || fail "no executables in $dir"
     [[ -n "$native" ]] || fail "no linux/amd64 executable in $dir"
     local reported
-    reported=$("$native" --version)
+    reported=$(run_executable "$native" --version)
     [[ "$reported" == "$version" ]] || fail "$native reports '$reported', not $version"
 }
 
@@ -185,7 +197,7 @@ check_license() {
             continue
         fi
         count=$((count + 1))
-        "$file" --license > "$printed" || fail "$file --license failed"
+        run_executable "$file" --license > "$printed" || fail "$file --license failed"
         cmp -s LICENSE "$printed" || fail "$file --license does not print LICENSE"
     done
     rm -f "$printed"
