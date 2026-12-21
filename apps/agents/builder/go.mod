@@ -3,10 +3,10 @@ module github.com/defos-ai/commander/apps/agents/builder
 go 1.26.7
 
 require (
-	github.com/defos-ai/commander/framework v0.11.6
-	github.com/defos-ai/commander/providers/fs v0.11.6
-	github.com/defos-ai/commander/providers/rabbitmq v0.11.6
-	github.com/defos-ai/commander/providers/s3 v0.11.6
+	github.com/defos-ai/commander/framework v0.11.9
+	github.com/defos-ai/commander/providers/fs v0.11.9
+	github.com/defos-ai/commander/providers/rabbitmq v0.11.9
+	github.com/defos-ai/commander/providers/s3 v0.11.9
 	go.yaml.in/yaml/v3 v3.0.4
 )
 
