@@ -166,8 +166,8 @@
   owner loops for runtime mutation. Update persistence, consumers and recovery together when
   changing lifecycle behavior.
 - Controller lifecycle startup joins command intake, the operation worker,
-  coordination, events, sessions, secret reconciliation and sharing through one completion
-  signal. Keep remote waits outside the owner loop. Each worker owns its blocking `Run(ctx)` and
+  coordination, events, sessions, secret reconciliation, sharing and outbound messages
+  through one completion signal. Keep remote waits outside the owner loop. Each worker owns its blocking `Run(ctx)` and
   `Close(ctx)`; the controller retains the complete list before starting it.
   `Done` signals that public admission has stopped. Shared admission cancellation
   may begin command and operation worker draining together. Graceful shutdown joins
@@ -309,6 +309,18 @@
   The controller owner loop verifies the saved dispatch claim and acknowledges
   saves only after persistence and readback. Retry the same immutable checkpoint
   request after an uncertain publication or lost reply, never the action itself.
+- [`action.SendMessage`](agent/action/outbound.go) uses the same request exchange
+  ([`controllerRequests`](agent/requests.go)) for messages to systems outside
+  Commander. Only tasks of an operation get the capability. The agent checks its
+  declared `AgentConfig.MessageTypes`, the envelope and the size before it uploads
+  files; the [controller](controller/consumers/outbound_consumer.go) repeats every
+  check against saved state. A message is confirmed once it is saved.
+  [Forwarding](controller/workers/outbound/worker.go) runs independently, starts with
+  everything an earlier controller left, and repeats a message whose outcome is
+  unknown. Never drop a message that nobody receives: `comms.ErrNoConsumer` sets its
+  agent type aside for a while, without delaying other types. A closed bus ends the
+  controller like every other transport loss. `OutboundStore` and
+  `OutboundPublisher` are optional in `ControllerConfig`.
 - Execution logs use [`executions.Log`](domain/executions/log.go) for progress
   observations, separate from checkpoint facts and terminal outcomes. Messages
   preserve nonblank UTF-8 text up to 2048 bytes; keep secret values out of them.

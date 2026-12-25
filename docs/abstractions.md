@@ -16,6 +16,7 @@ Commander separates reusable goals, individual runs and the agents doing the wor
 | **Question** | A saved request for an answer, raised by a decision maker or a running action. |
 | **Log** | An execution observation used to follow progress; it does not change a task's deadline. |
 | **Checkpoint** | An immutable execution fact used to reconcile external effects, not permission to repeat them. |
+| **Outbound message** | A typed fact that a running task reports to a system outside Commander, saved before it is forwarded. |
 | **Artifact** | Accepted metadata for uploaded evidence or files, such as a screenshot or generated source archive. |
 | **Report** | The accepted final output of an operation; it can document limitations and unknown outcomes. |
 | **Session** | A resource retained across actions or operations by one exact agent process. |

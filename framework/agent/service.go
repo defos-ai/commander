@@ -75,6 +75,7 @@ type service struct {
 	stopWorkers context.CancelFunc
 
 	checkpoints *checkpointClient
+	outbound    *outboundClient
 	questions   *questionClient
 	logs        *logClient
 	sharing     *sharedDataClient
@@ -98,7 +99,8 @@ func newService(ctx context.Context, a *Agent, events controllerevents.Client, e
 	workers, stopWorkers := context.WithCancel(ctx)
 	return &service{
 		agent: a, events: events, endService: endService, workers: workers, stopWorkers: stopWorkers,
-		checkpoints: &checkpointClient{agentID: a.ID(), service: workers, events: events, pending: make(map[string]checkpointWait)},
+		checkpoints: newControllerRequests(workers, a.ID(), events, agentevents.DecodeCheckpointResponse),
+		outbound:    newControllerRequests(workers, a.ID(), events, agentevents.DecodeOutboundResponse),
 		questions:   &questionClient{agentID: a.ID(), service: workers, events: events, pending: make(map[string]questionWait)},
 		logs:        &logClient{agentID: a.ID(), service: workers, events: events},
 		sharing:     &sharedDataClient{agentID: a.ID(), service: workers},
@@ -156,6 +158,8 @@ func (s *service) routeEvent(ctx context.Context, message messages.Message, conf
 		}
 	case agentevents.CheckpointResponded:
 		s.checkpoints.receive(message)
+	case agentevents.OutboundResponded:
+		s.outbound.receive(message)
 	case agentevents.QuestionResponded:
 		s.questions.receive(message)
 	case agentevents.SecretTransientResponded:
@@ -192,7 +196,7 @@ func (s *service) startSecrets() {
 // until the inbox closes, ctx ends or an acknowledged stop ends the service.
 func (s *service) serveCommands(ctx context.Context) error {
 	a := s.agent
-	runtime := agentRuntime{agent: a, events: s.events, checkpoints: s.checkpoints, questions: s.questions, logs: s.logs, sharing: s.sharing, shutdown: s.shutdown}
+	runtime := agentRuntime{agent: a, events: s.events, checkpoints: s.checkpoints, outbound: s.outbound, questions: s.questions, logs: s.logs, sharing: s.sharing, shutdown: s.shutdown}
 	actionConsumer := consumers.ActionConsumer{
 		Runtime: runtime, AgentID: a.ID(), Events: s.events, Logger: a.config.Logger, Outcomes: &a.outcomes,
 	}

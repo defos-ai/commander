@@ -84,7 +84,7 @@ func serve(ctx context.Context, configuration config, logger *slog.Logger, optio
 	coordination, err := controller.NewController(context.WithoutCancel(ctx), deps.Bus, controller.ControllerConfig{
 		Type: controllerType, ID: configuration.controllerID, HeartbeatTimeout: configuration.heartbeatTimeout,
 		ArtifactStore: deps.ArtifactStore, AgentStore: deps.AgentStore, ActionStore: deps.ActionStore,
-		ExecutionStore: deps.ExecutionStore, Logger: logger,
+		ExecutionStore: deps.ExecutionStore, OutboundStore: deps.OutboundStore, OutboundPublisher: deps.OutboundPublisher, Logger: logger,
 		SessionStore: deps.SessionStore, OperationStore: deps.OperationStore,
 		MissionStore: deps.MissionStore, ReportStore: deps.ReportStore,
 		AgentSelector: agentSelector, TaskTimeout: configuration.taskTimeout,

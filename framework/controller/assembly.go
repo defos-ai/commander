@@ -11,6 +11,7 @@ import (
 	"github.com/defos-ai/commander/framework/controller/workers/coordination"
 	"github.com/defos-ai/commander/framework/controller/workers/event"
 	"github.com/defos-ai/commander/framework/controller/workers/operation"
+	"github.com/defos-ai/commander/framework/controller/workers/outbound"
 	"github.com/defos-ai/commander/framework/controller/workers/secret"
 	"github.com/defos-ai/commander/framework/controller/workers/session"
 	"github.com/defos-ai/commander/framework/controller/workers/sharing"
@@ -67,6 +68,10 @@ func assemble(c *Controller, bus comms.Bus, config ControllerConfig) (result []w
 		Artifacts: config.ArtifactStore, Agents: coordinator, Logger: config.Logger,
 	})
 	list = append(list, c.sharing)
+	forwarding := outbound.New(c.coreLifetime, outbound.Dependencies{
+		Store: config.OutboundStore, Publisher: config.OutboundPublisher, Logger: config.Logger,
+	})
+	list = append(list, forwarding)
 	var sessions event.SessionObserver
 	if c.sessions != nil {
 		sessions = c.sessions
@@ -74,7 +79,7 @@ func assemble(c *Controller, bus comms.Bus, config ControllerConfig) (result []w
 	c.events, err = event.New(c.coreLifetime, event.Dependencies{
 		Bus: bus, ControllerType: config.Type, ControllerID: config.ID, Inventory: config.AgentStore,
 		Actions: config.ActionStore, Executions: config.ExecutionStore, Operations: config.OperationStore,
-		Artifacts: config.ArtifactStore, Secrets: secretEvents, Sessions: sessions, Sharing: c.sharing,
+		Artifacts: config.ArtifactStore, Secrets: secretEvents, Outbound: forwarding, Sessions: sessions, Sharing: c.sharing,
 		Coordination: coordinator, Logger: config.Logger,
 	})
 	if err != nil {

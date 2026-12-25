@@ -37,6 +37,10 @@
   reject the event without ending coordination; transport/settlement failures
   remain fatal. Logging never changes task deadlines or outcomes.
 
+- The outbound message store follows the database selection, and the bus supplies the
+  publisher when it implements `comms.OutboundPublisher`. With a filesystem bus the
+  controller saves messages without forwarding them.
+
 ## Selection and durable work
 
 - [operation.AgentSelector](../../framework/controller/workers/operation/agent_selector.go)

@@ -69,6 +69,11 @@ database stores, artifact files and reports. See [README.md](README.md) for use.
   head. Finish pending work before allocating another position. Identical retries
   retain the sequence and republish the original body bytes. Conflicting IDs never
   replace provenance or content; the controller verifies the saved execution claim.
+- [`OutboundFsStore`](outbound/outbound_fs_store.go) keeps each message for systems
+  outside Commander in its own file. One locked list per task decides which messages
+  are accepted and forwarded. Write the message and the task's marker below `waiting`
+  before the list; remove the marker only when every listed message is forwarded.
+  A message without a list entry was never confirmed and stays out of `Pending`.
 - [Log queries](executions/log_queries.go) capture the committed head and read
   directly addressed positions in the requested append order, returning matches up to
   the requested limit or captured head. `AfterLogID` must identify a committed log
