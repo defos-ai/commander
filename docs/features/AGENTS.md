@@ -30,7 +30,8 @@ operators use Commander; [README.md](README.md) is the feature index.
 - `outbound-messages.md` owns the contract for systems outside Commander: the
   exchange, topics, envelope, limits and delivery guarantees. Keep it in step with
   [`outbound.Message`](../../framework/domain/outbound/message.go); consumers rely
-  on every field. What a message type means belongs to the agents and their consumers.
+  on every field. What a message type means belongs to the agents and their consumers,
+  except `task.finished/v1`, which is Commander's own.
 - Retain the existing session and sharing diagrams. Add diagrams only when they
   make a workflow clearer; do not use a diagram instead of actionable steps.
 - When moving content, update incoming links and shorten the original to its

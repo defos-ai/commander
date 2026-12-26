@@ -76,10 +76,13 @@ func (s *OutboundState) Messages() []outbound.Message {
 
 func (s *OutboundState) Order() []string { return slices.Clone(s.order) }
 
-// OutboundDatabase keeps saved messages in memory.
+// OutboundDatabase keeps everything in memory. It accepts messages for tasks that
+// ended too, since only the providers decide about that.
 type OutboundDatabase struct {
-	mu      sync.Mutex
-	pending []outbound.Message
+	mu       sync.Mutex
+	pending  []outbound.Message
+	outcomes []outbound.TaskOutcome
+	watched  []string
 }
 
 var _ outbound.Store = (*OutboundDatabase)(nil)
@@ -89,6 +92,42 @@ func (d *OutboundDatabase) Append(_ context.Context, message outbound.Message) e
 	defer d.mu.Unlock()
 	d.pending = append(d.pending, message.Clone())
 	return nil
+}
+
+func (d *OutboundDatabase) Finish(_ context.Context, outcome outbound.TaskOutcome) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !slices.Contains(d.outcomes, outcome) {
+		d.outcomes = append(d.outcomes, outcome)
+	}
+	return nil
+}
+
+// Outcomes lists what was saved about the end of tasks.
+func (d *OutboundDatabase) Outcomes() []outbound.TaskOutcome {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.outcomes)
+}
+
+func (d *OutboundDatabase) Watch(_ context.Context, operationID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.watched = append(d.watched, operationID)
+	return nil
+}
+
+func (d *OutboundDatabase) Unwatch(_ context.Context, operationID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.watched = slices.DeleteFunc(d.watched, func(watched string) bool { return watched == operationID })
+	return nil
+}
+
+func (d *OutboundDatabase) Watched(context.Context) ([]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.watched), nil
 }
 
 func (d *OutboundDatabase) Pending(_ context.Context, exceptAgentTypes []string, limit int) ([]outbound.Message, error) {

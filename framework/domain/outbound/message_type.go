@@ -31,6 +31,9 @@ func ValidateTypes(names []string) error {
 		if err := ValidateType(name); err != nil {
 			return err
 		}
+		if name == TaskFinishedType {
+			return errors.New("agent message types must not include " + TaskFinishedType + ", which Commander sends itself")
+		}
 		if seen[name] {
 			return errors.New("agent message types must be unique")
 		}

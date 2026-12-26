@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/defos-ai/commander/framework/comms"
 	"github.com/defos-ai/commander/framework/controller/workers"
+	"github.com/defos-ai/commander/framework/domain/operations"
 	"github.com/defos-ai/commander/framework/domain/outbound"
 )
 
@@ -27,24 +29,63 @@ type Dependencies struct {
 	Store outbound.Store
 	// Publisher is nil when the bus has no consumers outside Commander.
 	Publisher comms.OutboundPublisher
-	Logger    *slog.Logger
+	// Operations says how tasks ended.
+	Operations operations.OperationStore
+	Logger     *slog.Logger
 }
 
-// Worker saves accepted messages and forwards everything saved, including what
-// an earlier controller left, at least once.
+// Worker saves accepted messages and Commander's own about tasks that ended. It
+// forwards everything saved, including what an earlier controller left, at least
+// once.
 type Worker struct {
 	lifecycle *workers.Lifecycle
 	store     outbound.Store
 	publisher comms.OutboundPublisher
 	logger    *slog.Logger
-	accepted  chan struct{}
+	saved     chan struct{}
+	outcomes  *outcomes
 	announced map[string]bool // agent types logged as without a consumer; owned by run
 }
 
 func New(ctx context.Context, deps Dependencies) *Worker {
-	return &Worker{
+	worker := &Worker{
 		lifecycle: workers.NewLifecycle(ctx), store: deps.Store, publisher: deps.Publisher, logger: deps.Logger,
-		accepted: make(chan struct{}, 1), announced: make(map[string]bool),
+		saved: make(chan struct{}, 1), announced: make(map[string]bool),
+	}
+	worker.outcomes = newOutcomes(deps, worker.wake)
+	return worker
+}
+
+// forwards reports whether messages can leave Commander. Its own messages have no
+// purpose otherwise.
+func (w *Worker) forwards() bool { return w.store != nil && w.publisher != nil }
+
+// Recover finds the operations whose tasks an earlier controller may not have
+// reported as ended. It runs before any operation can start.
+func (w *Worker) Recover(ctx context.Context) error {
+	if !w.forwards() {
+		return nil
+	}
+	if err := w.outcomes.recover(ctx); err != nil {
+		return fmt.Errorf("load operations with unreported outcomes: %w", err)
+	}
+	return nil
+}
+
+// Watch makes sure that the end of each task is reported, whatever happens to
+// this controller. Call it before the operation is saved.
+func (w *Worker) Watch(ctx context.Context, operationID string) error {
+	if !w.forwards() {
+		return nil
+	}
+	return w.store.Watch(ctx, operationID)
+}
+
+// QueueOperationEvents observes confirmed saves without waiting for the outbound
+// message store.
+func (w *Worker) QueueOperationEvents(events []operations.Event) {
+	if w.forwards() && slices.ContainsFunc(events, ends) {
+		w.outcomes.queue(events[0].OperationID)
 	}
 }
 
@@ -56,11 +97,15 @@ func (w *Worker) Accept(ctx context.Context, message outbound.Message) error {
 	if err := w.store.Append(ctx, message); err != nil {
 		return err
 	}
+	w.wake()
+	return nil
+}
+
+func (w *Worker) wake() {
 	select {
-	case w.accepted <- struct{}{}:
+	case w.saved <- struct{}{}:
 	default:
 	}
-	return nil
 }
 
 func (w *Worker) Run(ctx context.Context) error { return w.lifecycle.Run(ctx, w.run) }
@@ -68,10 +113,21 @@ func (w *Worker) Run(ctx context.Context) error { return w.lifecycle.Run(ctx, w.
 func (w *Worker) Close(ctx context.Context) error { return w.lifecycle.Close(ctx) }
 
 func (w *Worker) run(ctx context.Context) error {
-	if w.store == nil || w.publisher == nil {
+	if !w.forwards() {
 		<-ctx.Done()
 		return nil
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var observing sync.WaitGroup
+	observing.Go(func() { w.outcomes.run(ctx) })
+	err := w.forwardSaved(ctx)
+	cancel()
+	observing.Wait()
+	return err
+}
+
+func (w *Worker) forwardSaved(ctx context.Context) error {
 	// Agent types without a consumer wait together, so that every new message
 	// doesn't ask the bus about them again.
 	var unreceived []string
@@ -92,7 +148,7 @@ func (w *Worker) run(ctx context.Context) error {
 		unreceived = skipped
 		select {
 		case <-ctx.Done():
-		case <-w.accepted:
+		case <-w.saved:
 		case <-tryAgain:
 		case <-askAgain:
 			unreceived, askAgain = nil, nil
@@ -136,7 +192,10 @@ func (w *Worker) publish(ctx context.Context, message outbound.Message) error {
 	if err := w.publisher.PublishOutbound(ctx, message); err != nil {
 		return err
 	}
-	return w.store.MarkForwarded(ctx, message)
+	// Shutting down before this is saved would only send the message again.
+	saveCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer done()
+	return w.store.MarkForwarded(saveCtx, message)
 }
 
 // announce logs once that messages of an agent type are only saved for now.

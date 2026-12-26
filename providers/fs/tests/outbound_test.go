@@ -2,12 +2,17 @@ package providers_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/defos-ai/commander/framework/domain/operations"
 	"github.com/defos-ai/commander/framework/domain/outbound"
 	"github.com/defos-ai/commander/framework/id"
 	"github.com/defos-ai/commander/providers/fs/tests/fixtures"
@@ -96,6 +101,110 @@ func TestOutboundMessagesOfOneTaskSerializeAcrossInstances(t *testing.T) {
 		}
 	}
 	assertPending(t, fixtures.OutboundStore(t, root), nil, waiting...)
+}
+
+func TestOutboundTaskOutcomeCountsWhatWasAcceptedBeforeIt(t *testing.T) {
+	root := t.TempDir()
+	store := fixtures.OutboundStore(t, root)
+	first := fixtures.OutboundMessage(id.New(), "recon-agent")
+	second, late := fixtures.OutboundMessage(first.TaskID, "recon-agent"), fixtures.OutboundMessage(first.TaskID, "recon-agent")
+	interrupted := outbound.TaskOutcome{OperationID: first.OperationID, TaskID: first.TaskID, Status: operations.TaskInterrupted, EndedAt: first.ObservedAt}
+	succeeded, silent := interrupted, interrupted
+	succeeded.Status, silent.TaskID = operations.TaskSucceeded, id.New()
+
+	for _, message := range []outbound.Message{first, second} {
+		if err := store.Append(t.Context(), message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, outcome := range []outbound.TaskOutcome{interrupted, interrupted, silent} {
+		if err := store.Finish(t.Context(), outcome); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopened := fixtures.OutboundStore(t, root)
+	if err := reopened.Append(t.Context(), late); !errors.Is(err, outbound.ErrTaskEnded) {
+		t.Fatalf("a message was accepted after the count: %v", err)
+	}
+	if err := reopened.Append(t.Context(), first); err != nil {
+		t.Fatalf("an accepted message can't be repeated after the count: %v", err)
+	}
+	if err := reopened.Finish(t.Context(), succeeded); err != nil {
+		t.Fatal(err)
+	}
+
+	assertPending(t, reopened, []string{outbound.Commander}, first, second)
+	assertOutcomes(t, reopened, map[string][]string{
+		first.TaskID:  {`{"status":"interrupted","message_count":2}`, `{"status":"succeeded","message_count":2}`},
+		silent.TaskID: {`{"status":"interrupted","message_count":0}`},
+	})
+}
+
+func TestOutboundTaskOutcomeCountsConcurrentMessages(t *testing.T) {
+	store := fixtures.OutboundStore(t, t.TempDir())
+	taskID, accepted := id.New(), atomic.Int64{}
+	outcome := outbound.TaskOutcome{OperationID: id.New(), TaskID: taskID, Status: operations.TaskSucceeded, EndedAt: time.Now()}
+	var group sync.WaitGroup
+
+	for range 12 {
+		group.Go(func() {
+			switch err := store.Append(t.Context(), fixtures.OutboundMessage(taskID, "recon-agent")); {
+			case err == nil:
+				accepted.Add(1)
+			case !errors.Is(err, outbound.ErrTaskEnded):
+				t.Error(err)
+			}
+		})
+	}
+	group.Go(func() {
+		if err := store.Finish(t.Context(), outcome); err != nil {
+			t.Error(err)
+		}
+	})
+	group.Wait()
+
+	assertOutcomes(t, store, map[string][]string{taskID: {fmt.Sprintf(`{"status":"succeeded","message_count":%d}`, accepted.Load())}})
+}
+
+func TestOutboundStoreRemembersWatchedOperations(t *testing.T) {
+	root := t.TempDir()
+	store := fixtures.OutboundStore(t, root)
+	kept, settled := id.New(), id.New()
+
+	for _, operationID := range []string{kept, settled, kept} {
+		if err := store.Watch(t.Context(), operationID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := store.Unwatch(t.Context(), settled); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if watched, err := fixtures.OutboundStore(t, root).Watched(t.Context()); err != nil || !slices.Equal(watched, []string{kept}) {
+		t.Fatalf("got watched operations %v, %v", watched, err)
+	}
+}
+
+// assertOutcomes checks Commander's own messages by task and in the order of
+// their outcomes' names.
+func assertOutcomes(t *testing.T, store outbound.Store, want map[string][]string) {
+	t.Helper()
+	page, err := store.Pending(t.Context(), []string{"recon-agent"}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string][]string)
+	for _, message := range page {
+		got[message.TaskID] = append(got[message.TaskID], string(message.Data))
+	}
+	for _, messages := range got {
+		slices.Sort(messages)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got task messages %v, want %v", got, want)
+	}
 }
 
 func assertPending(t *testing.T, store outbound.Store, exceptAgentTypes []string, want ...outbound.Message) {

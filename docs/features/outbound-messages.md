@@ -17,6 +17,9 @@ sequenceDiagram
     Controller->>Agent: Accepted, or the reason why not
     Controller->>Bus: commander.outbound.<agent type>
     Bus->>Consumer: Message in your durable queue
+    Agent->>Controller: The task ends
+    Controller->>Bus: commander.outbound.commander
+    Bus->>Consumer: task.finished/v1 with the number of messages
 ```
 
 ## Send messages from an agent
@@ -41,13 +44,14 @@ err = action.SendMessage(ctx, action.OutboundMessage{
 
 - A type is lowercase words joined by dots and hyphens, then a version, such as
   `service.observed/v1`. An agent declares at most 64 types of up to 128
-  characters. The API, MCP and Admin show them with the agent.
+  characters, except `task.finished/v1`, which Commander sends itself. The API, MCP
+  and Admin show them with the agent.
 - `Data` is one JSON object. A message holds at most 256 KiB, including its
   envelope. Put larger content in `Files`, with unique names; the agent uploads
   them as one artifact first.
 - `SendMessage` returns after the controller saved the message. It fails with
   `outbound.ErrUndeclaredType` or `outbound.ErrTooLarge`, with
-  `outbound.ErrTaskEnded` after the task's result was accepted, and with
+  `outbound.ErrTaskEnded` after the task ended or timed out, and with
   `action.ErrOutboundUnavailable` outside a task of an operation.
 - While the controller restarts, the call waits and repeats the same request. A
   cancelled call leaves the outcome unknown; calling again sends another message.
@@ -90,6 +94,37 @@ settings, so that your system can start before Commander.
 Download files through the [HTTP API](../../apps/adapters/api/README.md) with
 their artifact and file IDs.
 
+### Know when a task sent everything
+
+Messages can arrive late and in any order. When a task ends, Commander therefore
+sends one of its own, on `commander.outbound.commander`:
+
+```json
+{
+  "message_id": "e4c0b9a4-7d0c-4d6e-8a57-3b8f5f0f6b21",
+  "type": "task.finished/v1",
+  "agent_type": "commander",
+  "agent": "commander",
+  "operation_id": "3f1f3b1e-5a0e-4a8e-8b39-6a1f0f4f2c11",
+  "task_id": "9b7f0a52-3f0e-4f6b-8f0a-2d5f5d1f7e22",
+  "observed_at": "2026-12-25T09:41:12Z",
+  "data": {"status": "succeeded", "message_count": 214},
+  "files": []
+}
+```
+
+- `status` is the task's status: `succeeded`, `failed`, `cancelled` for a task that
+  never started, or `interrupted` for one that timed out or whose outcome is unknown.
+- `message_count` is how many messages the task's agent sent, this one not among
+  them. You have them all once you received that many different `message_id`s with
+  the same `task_id`. It is 0 for a task that sent none.
+- Commander accepts no message for a task after counting them, also when an agent
+  still works on a task that timed out.
+- The outcome of an interrupted task can still become known. Commander then sends
+  another message with the final status and the same count; `observed_at` is later.
+
+### Delivery
+
 Messages survive restarts of Commander, RabbitMQ and your system:
 
 - Commander keeps every message in its database, also after forwarding it. A
@@ -97,7 +132,10 @@ Messages survive restarts of Commander, RabbitMQ and your system:
   and after a restart.
 - Delivery is at least once and in no fixed order. Ignore a repeated
   `message_id`, and use `observed_at` to order facts.
-- With a filesystem bus, messages are only saved. Agents work as usual.
+- Commander's own messages also wait for a consumer, one for each task that ended.
+  A consumer that arrives later gets them all.
+- With a filesystem bus, agents' messages are only saved, and Commander sends none
+  of its own. Agents work as usual.
 
 Agents without `MessageTypes` and installations without a receiving system need
 no change. Upgrade Commander before deploying an agent that declares

@@ -123,6 +123,9 @@ applies to all domain packages below this directory.
   list and unescaped text. `Validate` checks the whole envelope against
   `MaxMessageSize`. Stores keep messages after forwarding; `MarkForwarded` only
   removes them from `Pending`, and forgetting a mark repeats a message, never loses it.
+  [`TaskOutcome`](outbound/task_outcome.go) makes the only messages Commander sends
+  itself. `Store.Finish` counts and closes a task in one step with saving that
+  message: a message is either counted or refused, never accepted afterwards.
 - [Artifact files](artifacts/artifact_file.go) describe uploaded bytes;
   [artifacts](artifacts/artifact.go) contain accepted producer metadata.
   Preserve that upload/acceptance boundary. A [report](reports/report.go) records

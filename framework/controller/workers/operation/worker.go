@@ -50,12 +50,21 @@ type OperationSharing interface {
 	QueueOperationEvents([]operations.Event)
 }
 
+// TaskOutcomes reports to systems outside Commander how tasks ended. Watch must
+// succeed before an operation is saved.
+type TaskOutcomes interface {
+	Watch(ctx context.Context, operationID string) error
+	QueueOperationEvents([]operations.Event)
+}
+
 type Dependencies struct {
 	Sessions      runtimeSessions.Coordinator
 	AgentCatalog  AgentCatalog
 	AgentSelector AgentSelector
 	Sharing       OperationSharing
-	Logger        *slog.Logger
+	// Outcomes is optional, like Sharing.
+	Outcomes TaskOutcomes
+	Logger   *slog.Logger
 	// Capacity is per agent for work owned by this operation worker; default one.
 	Capacity int
 
@@ -86,6 +95,7 @@ type Worker struct {
 	cancel         context.CancelFunc
 	executor       ActionExecutor
 	sharing        OperationSharing
+	outcomes       TaskOutcomes
 	store          operations.OperationStore
 	missions       missions.MissionStore
 	reports        reports.ReportStore
@@ -146,7 +156,7 @@ func New(ctx context.Context, executor ActionExecutor, config Dependencies) (*Wo
 		config.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	lifetime, cancel := context.WithCancel(ctx)
-	r := &Worker{sessions: config.Sessions, sharing: config.Sharing, catalog: config.AgentCatalog, capacity: config.Capacity, wake: make(chan struct{}, 1), requests: make(chan func()), results: make(chan taskResult), ctx: lifetime, cancel: cancel, executor: executor, store: config.OperationStore,
+	r := &Worker{sessions: config.Sessions, sharing: config.Sharing, outcomes: config.Outcomes, catalog: config.AgentCatalog, capacity: config.Capacity, wake: make(chan struct{}, 1), requests: make(chan func()), results: make(chan taskResult), ctx: lifetime, cancel: cancel, executor: executor, store: config.OperationStore,
 		missions: config.MissionStore, reports: config.ReportStore, selector: config.AgentSelector, logger: config.Logger, states: make(map[string]*operationState), taskTimeout: config.TaskTimeout, observation: observation, done: make(chan struct{})}
 	if err := r.recover(ctx); err != nil {
 		cancel()

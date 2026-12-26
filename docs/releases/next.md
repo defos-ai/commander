@@ -12,9 +12,16 @@ Send what agents find to systems outside Commander while their tasks still run.
   `commander.outbound` on `commander.outbound.<agent type>`, at least once and also
   after restarts. A message that no queue receives stays saved and is tried again.
   The filesystem bus has no consumers outside Commander; messages are only saved.
+- When a task ends, Commander sends its status and the number of its messages as
+  `task.finished/v1` on `commander.outbound.commander`, and accepts no more messages
+  for it. Receivers know from it when they have everything a task sent.
 - The API, MCP and Admin show the message types of each agent.
 
-Upgrade needs no migration, and agents that send no messages need no change. The
+Upgrade needs no migration, and agents that send no messages need no change. With
+RabbitMQ, the controller keeps one small message for each task that ends, also when
+no system receives them yet; the first one that does gets them all. Let running
+operations end before the upgrade: after a restart, only operations started with
+this release are checked for tasks whose end wasn't sent yet. The
 controller creates the `commander.outbound` exchange with the first message; if its
 broker user has restricted permissions, allow it to configure and write to that
 exchange. Upgrade Commander before deploying agents that send messages.

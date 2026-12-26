@@ -19,9 +19,9 @@ import (
 )
 
 // OutboundFsStore keeps every message in its own file and lists the messages of
-// a task in one more. That list decides what is accepted and forwarded. Tasks
-// that may have messages to forward leave a marker, so that finding them doesn't
-// read every task ever run.
+// a task in one more. That list decides what is accepted, counted and forwarded.
+// Tasks that may have messages to forward leave a marker for the agent type, so
+// that finding them doesn't read every task ever run.
 type OutboundFsStore struct{ root string }
 
 var _ outbound.Store = (*OutboundFsStore)(nil)
@@ -30,6 +30,8 @@ type entry struct {
 	MessageID string `json:"message_id"`
 	AgentType string `json:"agent_type"`
 	Forwarded bool   `json:"forwarded"`
+	// Outcome is set for Commander's own message about the end of the task.
+	Outcome string `json:"outcome,omitempty"`
 }
 
 func NewOutboundFsStore(root string) (*OutboundFsStore, error) {
@@ -54,19 +56,51 @@ func (s *OutboundFsStore) Append(ctx context.Context, message outbound.Message) 
 		return err
 	}
 	return s.updateTask(ctx, message.TaskID, func(entries []entry) ([]entry, error) {
-		// The message and the marker come first: the list never names a message
-		// that can't be read or found.
-		if err := s.saveMessage(ctx, message); err != nil {
-			return nil, err
-		}
 		if position(entries, message.ID) >= 0 {
-			return entries, nil
+			return entries, s.saveMessage(ctx, message)
 		}
-		if err := s.markWaiting(message.TaskID); err != nil {
+		if slices.ContainsFunc(entries, func(entry entry) bool { return entry.Outcome != "" }) {
+			return nil, outbound.ErrTaskEnded
+		}
+		return s.add(ctx, entries, message, "")
+	})
+}
+
+func (s *OutboundFsStore) Finish(ctx context.Context, outcome outbound.TaskOutcome) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	if err := outcome.Validate(); err != nil {
+		return err
+	}
+	return s.updateTask(ctx, outcome.TaskID, func(entries []entry) ([]entry, error) {
+		accepted := 0
+		for _, entry := range entries {
+			if entry.Outcome == string(outcome.Status) {
+				return entries, nil
+			}
+			if entry.Outcome == "" {
+				accepted++
+			}
+		}
+		message, err := outcome.Message(accepted)
+		if err != nil {
 			return nil, err
 		}
-		return append(entries, entry{MessageID: message.ID, AgentType: message.AgentType}), nil
+		return s.add(ctx, entries, message, string(outcome.Status))
 	})
+}
+
+// add saves the message and the marker before the list names them, so that it
+// never names a message that can't be read or found.
+func (s *OutboundFsStore) add(ctx context.Context, entries []entry, message outbound.Message, outcome string) ([]entry, error) {
+	if err := s.saveMessage(ctx, message); err != nil {
+		return nil, err
+	}
+	if err := mark(s.waitingPath(message.AgentType, message.TaskID)); err != nil {
+		return nil, err
+	}
+	return append(entries, entry{MessageID: message.ID, AgentType: message.AgentType, Outcome: outcome}), nil
 }
 
 func (s *OutboundFsStore) Pending(ctx context.Context, exceptAgentTypes []string, limit int) ([]outbound.Message, error) {
@@ -76,28 +110,45 @@ func (s *OutboundFsStore) Pending(ctx context.Context, exceptAgentTypes []string
 	if err := domain.ValidatePageLimit(limit); err != nil {
 		return nil, err
 	}
-	tasks, err := s.waitingTasks()
+	agentTypes, err := names(filepath.Join(s.root, "waiting"), id.ValidType)
 	if err != nil {
 		return nil, err
 	}
 	var page []outbound.Message
-	for _, taskID := range tasks {
-		entries, err := s.readTask(ctx, taskID)
+	for _, agentType := range agentTypes {
+		if slices.Contains(exceptAgentTypes, agentType) {
+			continue
+		}
+		tasks, err := names(filepath.Join(s.root, "waiting", agentType), id.Valid)
 		if err != nil {
 			return nil, err
 		}
-		for _, entry := range entries {
-			if entry.Forwarded || slices.Contains(exceptAgentTypes, entry.AgentType) {
-				continue
+		for _, taskID := range tasks {
+			if page, err = s.appendWaiting(ctx, page, agentType, taskID); err != nil {
+				return nil, err
 			}
-			message, err := s.readMessage(ctx, entry.MessageID)
-			if err != nil {
-				return nil, fmt.Errorf("read accepted outbound message: %w", err)
-			}
-			if page = append(page, message); len(page) == limit {
-				return page, nil
+			if len(page) >= limit {
+				return page[:limit], nil
 			}
 		}
+	}
+	return page, nil
+}
+
+func (s *OutboundFsStore) appendWaiting(ctx context.Context, page []outbound.Message, agentType, taskID string) ([]outbound.Message, error) {
+	entries, err := s.readTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.Forwarded || entry.AgentType != agentType {
+			continue
+		}
+		message, err := s.readMessage(ctx, entry.MessageID)
+		if err != nil {
+			return nil, fmt.Errorf("read accepted outbound message: %w", err)
+		}
+		page = append(page, message)
 	}
 	return page, nil
 }
@@ -115,20 +166,37 @@ func (s *OutboundFsStore) MarkForwarded(ctx context.Context, message outbound.Me
 			return nil, outbound.ErrUnknownMessage
 		}
 		entries[index].Forwarded = true
-		if slices.ContainsFunc(entries, func(entry entry) bool { return !entry.Forwarded }) {
+		if slices.ContainsFunc(entries, func(entry entry) bool { return entry.AgentType == message.AgentType && !entry.Forwarded }) {
 			return entries, nil
 		}
-		// Every message of the task is out. If saving the list fails now, only a
-		// repeat of this one is lost.
-		if err := os.Remove(s.waitingPath(message.TaskID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-		return entries, nil
+		// Every message with this topic is out. If saving the list fails now, only
+		// a repeat of this one is lost.
+		return entries, unmark(s.waitingPath(message.AgentType, message.TaskID))
 	})
 }
 
-// updateTask changes one task's list under its lock. Confirming the directories
-// first also confirms a message or marker that an interrupted call left there.
+func (s *OutboundFsStore) Watch(ctx context.Context, operationID string) error {
+	if err := checkOperation(ctx, operationID); err != nil {
+		return err
+	}
+	return mark(s.watchedPath(operationID))
+}
+
+func (s *OutboundFsStore) Unwatch(ctx context.Context, operationID string) error {
+	if err := checkOperation(ctx, operationID); err != nil {
+		return err
+	}
+	return unmark(s.watchedPath(operationID))
+}
+
+func (s *OutboundFsStore) Watched(ctx context.Context) ([]string, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	return names(filepath.Join(s.root, "operations"), id.Valid)
+}
+
+// updateTask changes one task's list under its lock.
 func (s *OutboundFsStore) updateTask(ctx context.Context, taskID string, change func([]entry) ([]entry, error)) error {
 	for _, directory := range []string{"tasks", "messages", "waiting"} {
 		if err := prepareDirectory(filepath.Join(s.root, directory)); err != nil {
@@ -194,32 +262,6 @@ func (s *OutboundFsStore) readMessage(ctx context.Context, messageID string) (ou
 	return decodeMessage(data, messageID)
 }
 
-func (s *OutboundFsStore) markWaiting(taskID string) error {
-	path := s.waitingPath(taskID)
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		return err
-	}
-	return jsonfile.PrepareDirectory(filepath.Dir(path))
-}
-
-func (s *OutboundFsStore) waitingTasks() ([]string, error) {
-	markers, err := os.ReadDir(filepath.Join(s.root, "waiting"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	tasks := make([]string, 0, len(markers))
-	for _, marker := range markers {
-		if !id.Valid(marker.Name()) {
-			return nil, fmt.Errorf("unexpected file %q among waiting outbound messages", marker.Name())
-		}
-		tasks = append(tasks, marker.Name())
-	}
-	return tasks, nil
-}
-
 func (s *OutboundFsStore) taskPath(taskID string) string {
 	return filepath.Join(s.root, "tasks", taskID+".json")
 }
@@ -228,8 +270,12 @@ func (s *OutboundFsStore) messagePath(messageID string) string {
 	return filepath.Join(s.root, "messages", messageID+".json")
 }
 
-func (s *OutboundFsStore) waitingPath(taskID string) string {
-	return filepath.Join(s.root, "waiting", taskID)
+func (s *OutboundFsStore) waitingPath(agentType, taskID string) string {
+	return filepath.Join(s.root, "waiting", agentType, taskID)
+}
+
+func (s *OutboundFsStore) watchedPath(operationID string) string {
+	return filepath.Join(s.root, "operations", operationID)
 }
 
 func position(entries []entry, messageID string) int {
@@ -284,6 +330,59 @@ func prepareDirectory(path string) error {
 		return errors.New("outbound message directory must not be a symlink or file")
 	}
 	return jsonfile.PrepareDirectory(path)
+}
+
+// mark leaves an empty file whose name is all it says. It confirms the file also
+// when an interrupted call left it there.
+func mark(path string) error {
+	if err := prepareDirectory(filepath.Dir(path)); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		return errors.New("outbound message marker must be a regular file")
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return jsonfile.PrepareDirectory(filepath.Dir(path))
+}
+
+func unmark(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// names lists the entries of a directory that nothing else writes to.
+func names(directory string, valid func(string) bool) ([]string, error) {
+	entries, err := os.ReadDir(directory)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	result := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !valid(entry.Name()) {
+			return nil, fmt.Errorf("unexpected name %q in the outbound message database", entry.Name())
+		}
+		result = append(result, entry.Name())
+	}
+	return result, nil
+}
+
+func checkOperation(ctx context.Context, operationID string) error {
+	if !id.Valid(operationID) {
+		return errors.New("watched operation requires an operation UUID")
+	}
+	return checkContext(ctx)
 }
 
 func checkContext(ctx context.Context) error {

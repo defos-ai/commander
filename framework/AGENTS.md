@@ -319,7 +319,10 @@
   everything an earlier controller left, and repeats a message whose outcome is
   unknown. Never drop a message that nobody receives: `comms.ErrNoConsumer` sets its
   agent type aside for a while, without delaying other types. A closed bus ends the
-  controller like every other transport loss. `OutboundStore` and
+  controller like every other transport loss. The operation worker
+  [watches](controller/workers/outbound/outcomes.go) every new operation there before
+  it saves it, so that each task outcome is reported, also when the controller stops
+  between saving and reporting it. `OutboundStore` and
   `OutboundPublisher` are optional in `ControllerConfig`.
 - Execution logs use [`executions.Log`](domain/executions/log.go) for progress
   observations, separate from checkpoint facts and terminal outcomes. Messages

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,7 +29,9 @@ type OutboundStack struct {
 	API           *API
 	Reporter      *fakes.OutboundReporter
 	Consumer      *fakes.OutboundConsumer
+	Store         outbound.Store
 	Context       context.Context
+	TaskTimeout   time.Duration // of the next controller
 	cancel        context.CancelFunc
 	root          string
 	operationID   string
@@ -43,10 +46,13 @@ func NewOutboundStack(t *testing.T) *OutboundStack {
 	t.Helper()
 	fixture := New(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	stack := &OutboundStack{Context: ctx, cancel: cancel, root: fixture.Root,
+	stack := &OutboundStack{Context: ctx, cancel: cancel, root: fixture.Root, TaskTimeout: 20 * time.Second,
 		Reporter: fakes.NewOutboundReporter(), Consumer: &fakes.OutboundConsumer{}}
 	t.Cleanup(func() { stack.close(t) })
-	stack.StartController(t, true)
+	var err error
+	stack.Store, err = fsoutbound.NewOutboundFsStore(filepath.Join(fixture.Root, "database"))
+	require(t, err)
+	stack.StartController(t, stack.Store)
 	stack.API = Start(t, fixture.LocalArgs())
 	stack.startAgent(t)
 	mission := models.CreateMissionRequest{Name: "report-observations", Objectives: []string{"Report what the agent observes."},
@@ -59,16 +65,15 @@ func NewOutboundStack(t *testing.T) *OutboundStack {
 }
 
 // StartController accepts messages only with a store for them.
-func (s *OutboundStack) StartController(t *testing.T, acceptsMessages bool) {
+func (s *OutboundStack) StartController(t *testing.T, store outbound.Store) {
 	t.Helper()
 	bus, err := fscomms.NewFsBus(filepath.Join(s.root, "bus"))
 	require(t, err)
 	s.controllerBus = bus
 	config := controllerConfig(t, s.root)
-	if acceptsMessages {
-		config.OutboundPublisher = s.Consumer
-		config.OutboundStore, err = fsoutbound.NewOutboundFsStore(filepath.Join(s.root, "database"))
-		require(t, err)
+	config.TaskTimeout = s.TaskTimeout
+	if store != nil {
+		config.OutboundStore, config.OutboundPublisher = store, s.Consumer
 	}
 	s.controller, err = controller.NewController(s.Context, bus, config)
 	require(t, err)
@@ -143,11 +148,47 @@ func (s *OutboundStack) Outcome(t *testing.T, taskID string) string {
 		}
 		return task.Status == "succeeded"
 	})
+	return reported(t, task)
+}
+
+// LateOutcome is Outcome for a task that was interrupted before.
+func (s *OutboundStack) LateOutcome(t *testing.T, taskID string) string {
+	t.Helper()
+	var task models.TaskResponse
+	s.Await(t, func() bool {
+		task = s.Task(t, taskID)
+		return task.Status == "succeeded"
+	})
+	return reported(t, task)
+}
+
+func reported(t *testing.T, task models.TaskResponse) string {
+	t.Helper()
 	var outcome struct {
 		Error string `json:"error"`
 	}
 	require(t, json.Unmarshal(task.Result.Output, &outcome))
 	return outcome.Error
+}
+
+// Cancel ends the operation.
+func (s *OutboundStack) Cancel(t *testing.T) {
+	t.Helper()
+	response := s.API.Request(t, http.MethodPost, "/api/v1/operations/"+s.operationID+"/cancel", Authenticate)
+	if response.Status != http.StatusOK {
+		t.Fatalf("cancel operation: %d %s", response.Status, response.Body)
+	}
+}
+
+// AwaitFinished waits for Commander's own messages about a task.
+func (s *OutboundStack) AwaitFinished(t *testing.T, taskID string, count int) []outbound.Message {
+	t.Helper()
+	var finished []outbound.Message
+	s.Await(t, func() bool {
+		finished = slices.DeleteFunc(s.Consumer.Finished(), func(message outbound.Message) bool { return message.TaskID != taskID })
+		return len(finished) >= count
+	})
+	return finished
 }
 
 func (s *OutboundStack) AwaitReceived(t *testing.T, count int) []outbound.Message {

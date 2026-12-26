@@ -78,21 +78,22 @@ func TestOutboundMessagesSurviveRestartsAndAbsentConsumers(t *testing.T) {
 	stack.StopController(t)
 	stack.Consumer.Arrive()
 	stack.Consumer.LoseConfirmations(true)
-	stack.StartController(t, true)
+	stack.StartController(t, stack.Store)
 	first := stack.AwaitReceived(t, 1)[0]
 	stack.StopController(t)
+	unconfirmed := len(stack.Consumer.Received())
 	stack.Consumer.LoseConfirmations(false)
-	stack.StartController(t, true)
-	received := stack.AwaitReceived(t, 2)
+	stack.StartController(t, stack.Store)
+	received := stack.AwaitReceived(t, unconfirmed+1)
 
-	if first.TaskID != waiting.ID || !received[1].Equal(first) {
+	if first.TaskID != waiting.ID || !received[unconfirmed].Equal(first) {
 		t.Fatalf("an unconfirmed message was not repeated unchanged: %+v", received)
 	}
 	stack.StopController(t)
-	stack.StartController(t, true)
+	stack.StartController(t, stack.Store)
 	last := stack.Report(t, fakes.Report{Type: fakes.ReportedType, Data: json.RawMessage(`{"order":"last"}`)})
-	received = stack.AwaitReceived(t, 3)
-	if received[2].TaskID != last.ID {
+	received = stack.AwaitReceived(t, unconfirmed+2)
+	if received[unconfirmed+1].TaskID != last.ID {
 		t.Fatalf("a confirmed message was forwarded again after a restart: %+v", received)
 	}
 }
@@ -104,7 +105,7 @@ func TestOutboundMessageWaitsForTheController(t *testing.T) {
 
 	stack.StopController(t)
 	stack.Reporter.Release()
-	stack.StartController(t, true)
+	stack.StartController(t, stack.Store)
 	message := stack.AwaitReceived(t, 1)[0]
 
 	if outcome := stack.Outcome(t, task.ID); outcome != "" || message.TaskID != task.ID {
@@ -120,7 +121,7 @@ func TestOutboundMessageWaitsForTheController(t *testing.T) {
 func TestAgentLearnsThatItsControllerForwardsNothing(t *testing.T) {
 	stack := hostfixtures.NewOutboundStack(t)
 	stack.StopController(t)
-	stack.StartController(t, false)
+	stack.StartController(t, nil)
 
 	task := stack.Report(t, fakes.Report{Type: fakes.ReportedType, Data: json.RawMessage(`{}`)})
 

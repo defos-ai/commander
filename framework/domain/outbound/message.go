@@ -22,7 +22,8 @@ const MaxMessageSize = 256 * 1024
 
 // Message is one report of an agent in the envelope that systems outside
 // Commander receive. The agent supplies Type, ObservedAt, Data and Files; the
-// runtime and the controller supply the identities.
+// runtime and the controller supply the identities. TaskOutcome makes
+// Commander's own messages.
 type Message struct {
 	ID          string          `json:"message_id"`
 	Type        string          `json:"type"`
@@ -61,10 +62,10 @@ func (m Message) Validate() error {
 	if !id.Valid(m.ID) || !id.Valid(m.OperationID) || !id.Valid(m.TaskID) {
 		return errors.New("outbound message requires message, operation and task UUIDs")
 	}
-	if !id.ValidType(m.AgentType) || !id.ValidAgent(m.AgentID) {
-		return errors.New("outbound message requires a valid agent type and agent ID")
-	}
 	if err := ValidateType(m.Type); err != nil {
+		return err
+	}
+	if err := m.validateSender(); err != nil {
 		return err
 	}
 	if m.ObservedAt.IsZero() {
@@ -82,6 +83,20 @@ func (m Message) Validate() error {
 	}
 	if len(encoded) > MaxMessageSize {
 		return fmt.Errorf("%w: %s has %d bytes; attach large content as files", ErrTooLarge, m.Type, len(encoded))
+	}
+	return nil
+}
+
+// validateSender lets only Commander say that a task ended.
+func (m Message) validateSender() error {
+	if m.Type == TaskFinishedType {
+		if m.AgentType != Commander || m.AgentID != Commander {
+			return errors.New("only Commander reports that a task finished")
+		}
+		return nil
+	}
+	if !id.ValidType(m.AgentType) || !id.ValidAgent(m.AgentID) {
+		return errors.New("outbound message requires a valid agent type and agent ID")
 	}
 	return nil
 }

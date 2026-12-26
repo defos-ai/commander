@@ -66,6 +66,11 @@ func (r *Worker) Start(ctx context.Context, command commands.StartOperationComma
 	}
 	operation.RefreshStatus()
 	operation.AppendEvent(operations.OperationStarted, "", "", "Awaiting the next action from the decision maker")
+	if r.outcomes != nil {
+		if err := r.outcomes.Watch(ctx, operation.ID); err != nil {
+			return operations.Operation{}, fmt.Errorf("watch task outcomes: %w", err)
+		}
+	}
 	return submit(ctx, r, func(ctx context.Context) (operations.Operation, error) {
 		if err := r.store.Create(ctx, operation); err != nil {
 			if errors.Is(err, operations.ErrWriteUncertain) {

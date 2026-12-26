@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +31,9 @@ type Report struct {
 	Padding int `json:"padding,omitempty"`
 	// Hold keeps the task running until Release, "before" or "after" the message.
 	Hold string `json:"hold,omitempty"`
+	// Again sends another message at the end, and its error becomes the outcome.
+	Again bool `json:"again,omitempty"`
+	Fail  bool `json:"fail,omitempty"`
 }
 
 type OutboundReporter struct {
@@ -68,6 +70,14 @@ func (r *OutboundReporter) Run(ctx context.Context, input json.RawMessage) (acti
 	}
 	if report.Hold == "after" {
 		r.wait(ctx)
+	}
+	if report.Again {
+		if err := action.SendMessage(ctx, message); err != nil {
+			outcome.Error = err.Error()
+		}
+	}
+	if report.Fail {
+		return action.Result{}, errors.New("fixture failed after its report")
 	}
 	return action.JSONResult(outcome)
 }
@@ -126,12 +136,26 @@ func (c *OutboundConsumer) Attempts() int {
 	return c.attempts
 }
 
-func (c *OutboundConsumer) Received() []outbound.Message {
+// Received returns the agents' messages, and Finished Commander's own.
+func (c *OutboundConsumer) Received() []outbound.Message { return c.from(false) }
+func (c *OutboundConsumer) Finished() []outbound.Message { return c.from(true) }
+
+func (c *OutboundConsumer) from(commander bool) []outbound.Message {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	received := slices.Clone(c.received)
-	for index := range received {
-		received[index] = received[index].Clone()
+	var received []outbound.Message
+	for _, message := range c.received {
+		if (message.AgentType == outbound.Commander) == commander {
+			received = append(received, message.Clone())
+		}
 	}
 	return received
+}
+
+// OutcomesLost is a database that a controller stops before reaching with the
+// outcome of any task.
+type OutcomesLost struct{ outbound.Store }
+
+func (OutcomesLost) Finish(context.Context, outbound.TaskOutcome) error {
+	return errors.New("fixture controller stopped before saving an outcome")
 }

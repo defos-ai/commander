@@ -69,7 +69,7 @@ func assemble(c *Controller, bus comms.Bus, config ControllerConfig) (result []w
 	})
 	list = append(list, c.sharing)
 	forwarding := outbound.New(c.coreLifetime, outbound.Dependencies{
-		Store: config.OutboundStore, Publisher: config.OutboundPublisher, Logger: config.Logger,
+		Store: config.OutboundStore, Publisher: config.OutboundPublisher, Operations: config.OperationStore, Logger: config.Logger,
 	})
 	list = append(list, forwarding)
 	var sessions event.SessionObserver
@@ -86,13 +86,8 @@ func assemble(c *Controller, bus comms.Bus, config ControllerConfig) (result []w
 		return nil, err
 	}
 	list = append(list, c.events)
-	if secrets != nil {
-		if err := secrets.InitializeTransient(c.coreLifetime); err != nil {
-			return nil, err
-		}
-		if err := secrets.Reconcile(c.coreLifetime); err != nil {
-			return nil, err
-		}
+	if err := recoverSaved(c.coreLifetime, forwarding, secrets); err != nil {
+		return nil, err
 	}
 	c.coreWorkers = append([]workers.Worker(nil), list...)
 	var sessionCoordinator runtimeSessions.Coordinator
@@ -100,7 +95,7 @@ func assemble(c *Controller, bus comms.Bus, config ControllerConfig) (result []w
 		sessionCoordinator = c.sessions
 	}
 	c.operations, err = operation.New(c.lifetime, c.actionExecutor(), operation.Dependencies{
-		Sessions: sessionCoordinator, AgentCatalog: coordinator, Sharing: c.sharing,
+		Sessions: sessionCoordinator, AgentCatalog: coordinator, Sharing: c.sharing, Outcomes: forwarding,
 		MissionStore: config.MissionStore, OperationStore: config.OperationStore, ReportStore: config.ReportStore,
 		AgentSelector: config.AgentSelector, TaskTimeout: config.TaskTimeout, Capacity: config.Capacity, Logger: config.Logger,
 	})
@@ -117,4 +112,19 @@ func assemble(c *Controller, bus comms.Bus, config ControllerConfig) (result []w
 	}
 	list = append(list, c.commands)
 	return list, nil
+}
+
+// recoverSaved continues what an earlier controller left, before commands can
+// start new work.
+func recoverSaved(ctx context.Context, forwarding *outbound.Worker, secrets *secret.Worker) error {
+	if err := forwarding.Recover(ctx); err != nil {
+		return err
+	}
+	if secrets == nil {
+		return nil
+	}
+	if err := secrets.InitializeTransient(ctx); err != nil {
+		return err
+	}
+	return secrets.Reconcile(ctx)
 }

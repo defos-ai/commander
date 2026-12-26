@@ -87,6 +87,9 @@ func TestControllerChecksOutboundMessagesItself(t *testing.T) {
 		{"undeclared type", agentevents.OutboundUndeclaredType, func(_ *messages.Message, request *controllerevents.OutboundRequest) {
 			request.Type = "host.observed/v1"
 		}},
+		{"Commander's own type", agentevents.OutboundInvalid, func(_ *messages.Message, request *controllerevents.OutboundRequest) {
+			request.Type = outbound.TaskFinishedType
+		}},
 		{"too large", agentevents.OutboundTooLarge, func(_ *messages.Message, request *controllerevents.OutboundRequest) {
 			request.Data = []byte(`{"text":"` + strings.Repeat("x", outbound.MaxMessageSize) + `"}`)
 		}},

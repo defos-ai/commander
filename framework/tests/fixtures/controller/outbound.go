@@ -23,8 +23,8 @@ import (
 
 const OutboundType = "service.observed/v1"
 
-// Outbound is a controller's event consumer with one execution, whose agent
-// declares OutboundType.
+// Outbound is a controller's event consumer with one execution. Its agent
+// declares OutboundType, and Commander's own type as no agent of this version can.
 type Outbound struct {
 	Agent      agents.Agent
 	Consumer   consumers.EventConsumer
@@ -38,7 +38,7 @@ type Outbound struct {
 func NewOutbound(t *testing.T) *Outbound {
 	t.Helper()
 	command, _, output := ArtifactResult(t)
-	agent := agents.Agent{AgentSnapshot: agents.AgentSnapshot{ID: command.AgentID, Type: "fixture-agent", MessageTypes: []string{OutboundType}}}
+	agent := agents.Agent{AgentSnapshot: agents.AgentSnapshot{ID: command.AgentID, Type: "fixture-agent", MessageTypes: []string{OutboundType, outbound.TaskFinishedType}}}
 	fixture := &Outbound{
 		Agent:      agent,
 		Executions: fakes.NewCheckpointExecutions(executions.Execution{Command: command, StartedAt: command.CreatedAt}),
@@ -74,7 +74,23 @@ func OutboundMessage(agentType string) outbound.Message {
 // StartOutboundWorker forwards messages from an empty database.
 func StartOutboundWorker(t *testing.T, publisher comms.OutboundPublisher) *outboundworker.Worker {
 	t.Helper()
-	worker := outboundworker.New(t.Context(), outboundworker.Dependencies{Store: &fakes.OutboundDatabase{}, Publisher: publisher, Logger: slog.New(slog.DiscardHandler)})
+	return startOutboundWorker(t, outboundworker.Dependencies{Store: &fakes.OutboundDatabase{}, Publisher: publisher})
+}
+
+// StartOutcomeWorker reports how the tasks of one operation ended. It recovers
+// what the database says about earlier controllers.
+func StartOutcomeWorker(t *testing.T, database *fakes.OutboundDatabase, history *fakes.OperationHistory) *outboundworker.Worker {
+	t.Helper()
+	return startOutboundWorker(t, outboundworker.Dependencies{Store: database, Publisher: fakes.NewOutboundReceivers(), Operations: history})
+}
+
+func startOutboundWorker(t *testing.T, dependencies outboundworker.Dependencies) *outboundworker.Worker {
+	t.Helper()
+	dependencies.Logger = slog.New(slog.DiscardHandler)
+	worker := outboundworker.New(t.Context(), dependencies)
+	if err := worker.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	finished := make(chan error, 1)
 	go func() { finished <- worker.Run(t.Context()) }()
 	t.Cleanup(func() {

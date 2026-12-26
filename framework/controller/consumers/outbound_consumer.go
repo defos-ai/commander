@@ -92,6 +92,8 @@ func (c OutboundConsumer) accept(ctx context.Context, message messages.Message, 
 		return c.respond(ctx, message, "")
 	case errors.Is(err, outbound.ErrUnavailable):
 		return c.respond(ctx, message, agentevents.OutboundUnavailable)
+	case errors.Is(err, outbound.ErrTaskEnded):
+		return c.respond(ctx, message, agentevents.OutboundTaskEnded)
 	case errors.Is(err, outbound.ErrConflict):
 		return c.respond(ctx, message, agentevents.OutboundInvalid)
 	default:
