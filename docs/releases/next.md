@@ -25,6 +25,8 @@ Send what agents find to systems outside Commander while their tasks still run.
 - Concurrent first writes share one filesystem collection lock without transient
   missing-file errors on macOS.
 - The API, MCP and Admin show the message types of each agent.
+- MCP task pages identify their operation, including empty pages, so clients can
+  read new continuation tasks immediately after the compact command confirmation.
 
 Upgrade needs no migration, and agents that send no messages need no change. With
 RabbitMQ, the controller keeps one small message for each task that ends, also when
