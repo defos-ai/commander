@@ -47,8 +47,9 @@ type Bus interface {
 // OutboundPublisher hands messages to consumers outside Commander, on the topic
 // of their agent type. Success means the bus will keep the message for at least
 // one consumer. ErrNoConsumer means that nobody receives the topic yet: the
-// caller keeps the message. Any other error leaves the outcome unknown, and
-// repeating the message is safe. A bus without such consumers doesn't implement it.
+// caller keeps the message. ErrClosed means that the bus was closed. Any other
+// error leaves the outcome unknown, and repeating the message is safe. A bus
+// without such consumers doesn't implement it.
 type OutboundPublisher interface {
 	PublishOutbound(context.Context, outbound.Message) error
 }

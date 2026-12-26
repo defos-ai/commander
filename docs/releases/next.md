@@ -7,8 +7,7 @@ Send what agents find to systems outside Commander while their tasks still run.
 - Agents declare the types of messages they send in `AgentConfig.MessageTypes` and
   report typed facts with files through `action.SendMessage`. The controller accepts
   a message only from the agent that runs the task, checks its type and its limit of
-  256 KiB, and saves it before it confirms it to the agent. Outbound file names
-  contain at most 200 characters, matching the receiving message contract.
+  256 KiB, and saves it before it confirms it to the agent.
 - With RabbitMQ, the controller forwards saved messages to the durable topic exchange
   `commander.outbound` on `commander.outbound.<agent type>`, at least once and also
   after restarts. A message that no queue receives stays saved and is tried again.
@@ -16,12 +15,6 @@ Send what agents find to systems outside Commander while their tasks still run.
 - When a task ends, Commander sends its status and the number of its messages as
   `task.finished/v1` on `commander.outbound.commander`, and accepts no more messages
   for it. Receivers know from it when they have everything a task sent.
-- Timed-out tasks reject new messages even while outcome reporting is delayed or
-  forwarding is disabled. Uploads end with their action or agent, retries continue
-  during a backlog, and filesystem message bodies are read only up to the requested page size.
-- Filesystem outbound messages keep their acceptance time, so newly accepted work
-  cannot starve older pending messages across tasks, agent types or restarts.
-  Validating each saved task list takes linear work as its message count grows.
 - Concurrent first writes share one filesystem collection lock without transient
   missing-file errors on macOS.
 - The API, MCP and Admin show the message types of each agent.
@@ -35,7 +28,13 @@ operations end before the upgrade: after a restart, only operations started with
 this release are checked for tasks whose end wasn't sent yet. The
 controller creates the `commander.outbound` exchange with the first message; if its
 broker user has restricted permissions, allow it to configure and write to that
-exchange. Upgrade Commander before deploying agents that send messages.
+exchange. No other user should be able to write there, so give agents another one.
+Upgrade Commander before deploying agents that send messages.
+
+Before going back to v0.11.9 with a filesystem database, stop the controller and
+the agents that declare message types, and delete these agents' files
+`agents/<agent ID>.json` in the database directory. v0.11.9 doesn't start with them
+and refuses agents that declare message types.
 
 [Outbound messages](https://github.com/defos-ai/commander/blob/vNEXT/docs/features/outbound-messages.md) ·
 [Full changelog](https://github.com/defos-ai/commander/compare/v0.11.9...vNEXT)

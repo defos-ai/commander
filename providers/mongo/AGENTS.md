@@ -62,7 +62,9 @@ artifact bytes and reports belong to the separate storage provider.
   Logs never enlarge or rewrite execution records.
 - [`OutboundMongoStore`](outbound/outbound_mongo_store.go) keeps each message for
   systems outside Commander in `outbound_messages`, as the exact bytes that are
-  forwarded; the other fields only serve queries and are checked against them.
+  forwarded; the other fields only serve queries, and the IDs and agent type are
+  checked against them. `saved_at` and `forwarded_at` keep the first save and mark
+  for a later cleanup; a repeat never changes them.
   A partial index covers messages that still have to be forwarded, so forwarded
   ones can stay without slowing the worker down. Accepting a message and finishing a
   task both write the task's document in `outbound_tasks` in their transaction, so

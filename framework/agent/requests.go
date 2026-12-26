@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -10,8 +11,13 @@ import (
 )
 
 const (
-	controllerRequestInterval = 500 * time.Millisecond
-	controllerRequestTimeout  = 5 * time.Second
+	controllerRequestInterval    = 500 * time.Millisecond
+	controllerRequestMaxInterval = 5 * time.Second
+	controllerRequestTimeout     = 5 * time.Second
+	// outboundRequestLimit is how many messages may wait for the controller at
+	// once. The controller answers in turn: more would be repeated before their
+	// turn and only make its queue longer.
+	outboundRequestLimit = 8
 )
 
 // controllerRequests repeats immutable requests to the controller until their
@@ -22,6 +28,7 @@ type controllerRequests[Reply any] struct {
 	service context.Context
 	events  controllerevents.Client
 	decode  func(messages.Message) (Reply, error)
+	slots   chan struct{} // nil without a limit
 	mu      sync.Mutex
 	pending map[string]controllerRequest[Reply]
 }
@@ -32,8 +39,13 @@ type controllerRequest[Reply any] struct {
 	reply   chan Reply
 }
 
-func newControllerRequests[Reply any](service context.Context, agentID string, events controllerevents.Client, decode func(messages.Message) (Reply, error)) *controllerRequests[Reply] {
-	return &controllerRequests[Reply]{agentID: agentID, service: service, events: events, decode: decode, pending: make(map[string]controllerRequest[Reply])}
+// newControllerRequests lets at most limit requests wait for a reply; 0 is no limit.
+func newControllerRequests[Reply any](service context.Context, agentID string, events controllerevents.Client, limit int, decode func(messages.Message) (Reply, error)) *controllerRequests[Reply] {
+	requests := &controllerRequests[Reply]{agentID: agentID, service: service, events: events, decode: decode, pending: make(map[string]controllerRequest[Reply])}
+	if limit > 0 {
+		requests.slots = make(chan struct{}, limit)
+	}
+	return requests
 }
 
 // send returns the first reply that accepts recognizes. It ends with the caller,
@@ -43,6 +55,14 @@ func (r *controllerRequests[Reply]) send(caller, lifetime context.Context, messa
 	var none Reply
 	ctx, cancel := r.requestContext(caller, lifetime)
 	defer cancel()
+	if r.slots != nil {
+		select {
+		case r.slots <- struct{}{}:
+			defer func() { <-r.slots }()
+		case <-ctx.Done():
+			return none, ctx.Err()
+		}
+	}
 	request := controllerRequest[Reply]{message: message, accepts: accepts, reply: make(chan Reply, 1)}
 	r.mu.Lock()
 	r.pending[message.ID] = request
@@ -52,9 +72,7 @@ func (r *controllerRequests[Reply]) send(caller, lifetime context.Context, messa
 		delete(r.pending, message.ID)
 		r.mu.Unlock()
 	}()
-	ticker := time.NewTicker(controllerRequestInterval)
-	defer ticker.Stop()
-	for {
+	for interval := controllerRequestInterval; ; interval = min(2*interval, controllerRequestMaxInterval) {
 		// Check owners directly because AfterFunc cancellation is asynchronous.
 		if err := requestCanceled(ctx, lifetime, r.service); err != nil {
 			return none, err
@@ -71,7 +89,7 @@ func (r *controllerRequests[Reply]) send(caller, lifetime context.Context, messa
 				return none, err
 			}
 			return reply, nil
-		case <-ticker.C:
+		case <-time.After(interval - rand.N(interval/4)): // spread the repeats of parallel requests
 		}
 	}
 }

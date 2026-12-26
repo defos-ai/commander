@@ -31,3 +31,18 @@ func OutboundMessage(taskID, agentType string) outbound.Message {
 		OperationID: "7b1a0c4e-3f6d-4c52-9a55-0f2f9f2d7a11", TaskID: taskID, ObservedAt: time.Date(2026, 12, 25, 9, 30, 0, 123456789, time.UTC),
 		Data: json.RawMessage(`{"port":443,"banner":"<nginx>"}`)}
 }
+
+// SavedTimes is when a message was saved and first forwarded.
+type SavedTimes struct {
+	SavedAt     time.Time  `bson:"saved_at"`
+	ForwardedAt *time.Time `bson:"forwarded_at"`
+}
+
+func OutboundTimes(t *testing.T, database *store.MongoStore, messageID string) SavedTimes {
+	t.Helper()
+	var times SavedTimes
+	if err := database.GetByID(t.Context(), "outbound_messages", messageID, &times); err != nil {
+		t.Fatal(err)
+	}
+	return times
+}

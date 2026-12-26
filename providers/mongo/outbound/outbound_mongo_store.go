@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/defos-ai/commander/framework/domain"
 	"github.com/defos-ai/commander/framework/domain/outbound"
@@ -29,13 +30,15 @@ type OutboundMongoStore struct{ database *store.MongoStore }
 var _ outbound.Store = (*OutboundMongoStore)(nil)
 
 // The message stays in the bytes that are forwarded. The other fields are for
-// queries.
+// queries. MarkForwarded adds forwarded_at, which nothing reads yet: with saved_at
+// it lets old messages be removed later.
 type messageDocument struct {
-	ID        string `bson:"_id"`
-	TaskID    string `bson:"task_id"`
-	AgentType string `bson:"agent_type"`
-	Message   []byte `bson:"message"`
-	Forwarded bool   `bson:"forwarded"`
+	ID        string    `bson:"_id"`
+	TaskID    string    `bson:"task_id"`
+	AgentType string    `bson:"agent_type"`
+	Message   []byte    `bson:"message"`
+	Forwarded bool      `bson:"forwarded"`
+	SavedAt   time.Time `bson:"saved_at"`
 }
 
 // taskDocument is what every change for a task writes, so that a message is
@@ -172,7 +175,10 @@ func (s *OutboundMongoStore) MarkForwarded(ctx context.Context, message outbound
 	if !id.Valid(message.ID) {
 		return errors.New("forwarded outbound message requires a message UUID")
 	}
-	result, err := s.database.Update(ctx, messages, bson.M{"_id": message.ID}, bson.M{"$set": bson.M{"forwarded": true}})
+	// A pipeline can keep the time of the first call.
+	result, err := s.database.Update(ctx, messages, bson.M{"_id": message.ID}, mongo.Pipeline{{{Key: "$set", Value: bson.M{
+		"forwarded": true, "forwarded_at": bson.M{"$ifNull": bson.A{"$forwarded_at", time.Now().UTC()}},
+	}}}})
 	if err != nil {
 		return err
 	}
@@ -217,7 +223,7 @@ func (s *OutboundMongoStore) Watched(ctx context.Context) ([]string, error) {
 
 func encode(message outbound.Message) (messageDocument, error) {
 	encoded, err := message.Encode()
-	return messageDocument{ID: message.ID, TaskID: message.TaskID, AgentType: message.AgentType, Message: encoded}, err
+	return messageDocument{ID: message.ID, TaskID: message.TaskID, AgentType: message.AgentType, Message: encoded, SavedAt: time.Now().UTC()}, err
 }
 
 func (document messageDocument) decode() (outbound.Message, error) {

@@ -314,12 +314,15 @@
   Commander. Only tasks of an operation get the capability. The agent checks its
   declared `AgentConfig.MessageTypes`, the envelope and the size before it uploads
   files; the [controller](controller/consumers/outbound_consumer.go) repeats every
-  check against saved state. A message is confirmed once it is saved.
+  check against saved state. A message is confirmed once it is saved. At most eight
+  messages of an agent wait for that at once, and repeats slow down from half a second
+  to five: the controller answers in turn, so more would only repeat in its queue.
   [Forwarding](controller/workers/outbound/worker.go) runs independently, starts with
   everything an earlier controller left, and repeats a message whose outcome is
   unknown. Never drop a message that nobody receives: `comms.ErrNoConsumer` sets its
-  agent type aside for a while, without delaying other types. A closed bus ends the
-  controller like every other transport loss. The operation worker
+  agent type aside for a while, without delaying other types. `comms.ErrClosed` ends the
+  controller; a bus returns it only when it was closed itself, not for a lost
+  connection of the publisher. The operation worker
   [watches](controller/workers/outbound/outcomes.go) every new operation there before
   it saves it, so that each task outcome is reported, also when the controller stops
   between saving and reporting it. `OutboundStore` and

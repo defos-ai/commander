@@ -78,7 +78,7 @@ func (d *delivery) recordFailure(ctx context.Context) error {
 	s := d.subscription
 	// Confirm the failure record before acknowledging its source. Broker
 	// redelivery can repeat that record if the final acknowledgement is lost.
-	err := s.bus.publish(ctx, FailedExchange, "", amqp.Publishing{
+	err := s.bus.publisher.publish(ctx, FailedExchange, "", amqp.Publishing{
 		ContentType: d.raw.ContentType, DeliveryMode: amqp.Persistent, Body: d.raw.Body,
 		MessageId: d.raw.MessageId, CorrelationId: d.raw.CorrelationId, Type: d.raw.Type, Timestamp: d.raw.Timestamp,
 		Headers: amqp.Table{"commander-topic": s.inbox.Topic, "commander-inbox": s.inbox.Name, "commander-queue": QueueName(s.inbox)},

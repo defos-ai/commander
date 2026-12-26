@@ -63,6 +63,17 @@ func NewBroker(t *testing.T) *Broker {
 	return f
 }
 
+// OpenBus connects to a broker that is not the shared one, such as a fake.
+func OpenBus(t *testing.T, url string) *rabbitcomms.RabbitMQBus {
+	t.Helper()
+	bus, err := rabbitcomms.NewRabbitMQBus(t.Context(), url, rabbitcomms.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = bus.Close() })
+	return bus
+}
+
 func (f *Broker) Bus(prefetch int) *rabbitcomms.RabbitMQBus {
 	f.t.Helper()
 	bus, err := rabbitcomms.NewRabbitMQBus(f.ctx, f.url, rabbitcomms.Options{Prefetch: prefetch})

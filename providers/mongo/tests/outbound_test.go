@@ -52,6 +52,51 @@ func TestOutboundMongoStoreKeepsMessagesPendingUntilForwarded(t *testing.T) {
 	}
 }
 
+func TestOutboundMongoStoreKeepsTheFirstTimes(t *testing.T) {
+	database := fixtures.OpenOutboundDatabase(t)
+	store := fixtures.OutboundStore(t, database)
+	message := fixtures.OutboundMessage(id.New(), "recon-agent")
+	outcome := outbound.TaskOutcome{OperationID: message.OperationID, TaskID: message.TaskID, Status: operations.TaskSucceeded, EndedAt: message.ObservedAt}
+	start := time.Now().Truncate(time.Millisecond)
+
+	if err := errors.Join(store.Append(t.Context(), message), store.Finish(t.Context(), outcome)); err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.Pending(t.Context(), nil, 100)
+	if err != nil || len(page) != 2 {
+		t.Fatalf("got pending messages %+v, %v", page, err)
+	}
+	for _, saved := range page {
+		before := fixtures.OutboundTimes(t, database, saved.ID)
+		if before.SavedAt.Before(start) || before.SavedAt.After(time.Now()) || before.ForwardedAt != nil {
+			t.Fatalf("got times %+v of a saved %s", before, saved.Type)
+		}
+		if err := store.MarkForwarded(t.Context(), saved); err != nil {
+			t.Fatal(err)
+		}
+		first := fixtures.OutboundTimes(t, database, saved.ID)
+		if first.ForwardedAt == nil || first.ForwardedAt.Before(before.SavedAt) || first.ForwardedAt.After(time.Now()) {
+			t.Fatalf("got times %+v of a forwarded %s", first, saved.Type)
+		}
+		time.Sleep(5 * time.Millisecond) // MongoDB keeps milliseconds
+		if err := store.MarkForwarded(t.Context(), saved); err != nil {
+			t.Fatal(err)
+		}
+		if saved.ID == message.ID {
+			if err := store.Append(t.Context(), message); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if repeated := fixtures.OutboundTimes(t, database, saved.ID); !repeated.SavedAt.Equal(before.SavedAt) || repeated.ForwardedAt == nil || !repeated.ForwardedAt.Equal(*first.ForwardedAt) {
+			t.Fatalf("a repeat changed the times of %s from %+v to %+v", saved.Type, first, repeated)
+		}
+	}
+	if err := store.Finish(t.Context(), outcome); err != nil {
+		t.Fatal(err)
+	}
+	assertPending(t, store, nil)
+}
+
 func TestOutboundMongoTaskOutcomeCountsWhatWasAcceptedBeforeIt(t *testing.T) {
 	database := fixtures.OpenOutboundDatabase(t)
 	store := fixtures.OutboundStore(t, database)

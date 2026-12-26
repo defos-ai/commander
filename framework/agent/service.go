@@ -99,8 +99,8 @@ func newService(ctx context.Context, a *Agent, events controllerevents.Client, e
 	workers, stopWorkers := context.WithCancel(ctx)
 	return &service{
 		agent: a, events: events, endService: endService, workers: workers, stopWorkers: stopWorkers,
-		checkpoints: newControllerRequests(workers, a.ID(), events, agentevents.DecodeCheckpointResponse),
-		outbound:    newControllerRequests(workers, a.ID(), events, agentevents.DecodeOutboundResponse),
+		checkpoints: newControllerRequests(workers, a.ID(), events, 0, agentevents.DecodeCheckpointResponse),
+		outbound:    newControllerRequests(workers, a.ID(), events, outboundRequestLimit, agentevents.DecodeOutboundResponse),
 		questions:   &questionClient{agentID: a.ID(), service: workers, events: events, pending: make(map[string]questionWait)},
 		logs:        &logClient{agentID: a.ID(), service: workers, events: events},
 		sharing:     &sharedDataClient{agentID: a.ID(), service: workers},

@@ -3,6 +3,7 @@ package comms
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/defos-ai/commander/framework/comms"
 	"github.com/defos-ai/commander/framework/comms/messages"
@@ -24,42 +25,74 @@ func (b *RabbitMQBus) PublishOutbound(ctx context.Context, message outbound.Mess
 	if err != nil {
 		return err
 	}
-	if err := b.declareOutboundExchange(ctx); err != nil {
-		return err
-	}
-	err = b.publish(ctx, OutboundExchange, messages.Outbound(message.AgentType), amqp.Publishing{
-		ContentType: "application/json", DeliveryMode: amqp.Persistent, Body: data,
-		MessageId: message.ID, Type: message.Type, Timestamp: message.ObservedAt,
-	})
-	if errors.Is(err, ErrUnroutable) {
-		return comms.ErrNoConsumer
-	}
-	return err
-}
-
-// declareOutboundExchange runs before the first message only, so that agents,
-// which share this bus implementation, need no permission for the exchange. Its
-// own channel keeps a refused declaration from closing the publisher's.
-func (b *RabbitMQBus) declareOutboundExchange(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("RabbitMQ publication requires a context")
 	}
-	b.outboundMu.Lock()
-	defer b.outboundMu.Unlock()
-	if b.outboundDeclared {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	stop := abortOnCancel(ctx, b.publisher.socket)
-	defer stop()
-	channel, err := b.publisher.Channel()
+	publisher, err := b.outboundPublisher(ctx)
 	if err != nil {
-		return transportError(ctx, "open outbound channel", err)
+		return b.outboundError(err)
 	}
-	if err := channel.ExchangeDeclare(OutboundExchange, "topic", true, false, false, false, nil); err != nil {
-		return transportError(ctx, "declare outbound exchange", err)
+	return b.outboundError(publisher.publish(ctx, OutboundExchange, messages.Outbound(message.AgentType), amqp.Publishing{
+		ContentType: "application/json", DeliveryMode: amqp.Persistent, Body: data,
+		MessageId: message.ID, Type: message.Type, Timestamp: message.ObservedAt,
+	}))
+}
+
+// outboundPublisher connects for the first message and again after a loss. It is
+// separate from the bus's publisher, so that consumers outside Commander can't
+// delay or end commands, and agents need no permission for the exchange.
+func (b *RabbitMQBus) outboundPublisher(ctx context.Context) (*publisher, error) {
+	b.outboundMu.Lock()
+	defer b.outboundMu.Unlock()
+	if b.ctx.Err() != nil {
+		return nil, comms.ErrClosed
 	}
-	b.outboundDeclared = true
-	return transportError(ctx, "close outbound channel", channel.Close())
+	if b.outbound != nil {
+		if !b.outbound.isClosed() {
+			return b.outbound, nil
+		}
+		_ = b.outbound.connection.close()
+		b.outbound = nil
+	}
+	setup, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopBus := context.AfterFunc(b.ctx, cancel)
+	defer stopBus()
+	publisher, err := openPublisher(setup, b.ctx, b.address, func(channel *amqp.Channel) error {
+		return channel.ExchangeDeclare(OutboundExchange, "topic", true, false, false, false, nil)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open outbound connection: %w", err)
+	}
+	b.outbound = publisher
+	return publisher, nil
+}
+
+// outboundError keeps comms.ErrClosed for the end of the bus: its owner stops
+// then, while a lost outbound connection opens again with the next message.
+func (b *RabbitMQBus) outboundError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case b.ctx.Err() != nil:
+		return comms.ErrClosed
+	case errors.Is(err, ErrUnroutable):
+		return comms.ErrNoConsumer
+	case errors.Is(err, comms.ErrClosed):
+		return fmt.Errorf("outbound connection lost: %s", err.Error())
+	default:
+		return err
+	}
+}
+
+// closeOutbound runs after the bus ended, which also ends an opening connection.
+func (b *RabbitMQBus) closeOutbound() error {
+	b.outboundMu.Lock()
+	defer b.outboundMu.Unlock()
+	if b.outbound == nil {
+		return nil
+	}
+	return b.outbound.connection.close()
 }

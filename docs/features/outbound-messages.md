@@ -53,6 +53,8 @@ err = action.SendMessage(ctx, action.OutboundMessage{
   `outbound.ErrUndeclaredType` or `outbound.ErrTooLarge`, with
   `outbound.ErrTaskEnded` after the task ended or timed out, and with
   `action.ErrOutboundUnavailable` outside a task of an operation.
+- `outbound.ErrTaskEnded` can also follow a message that was saved, when its
+  confirmation got lost before the task ended. Your system still receives it.
 - While the controller restarts, the call waits and repeats the same request. A
   cancelled call leaves the outcome unknown; calling again sends another message.
 - Keep secrets out of messages.
@@ -93,6 +95,10 @@ settings, so that your system can start before Commander.
 
 Download files through the [HTTP API](../../apps/adapters/api/README.md) with
 their artifact and file IDs.
+
+Your system can't tell who wrote a message to this exchange, so it trusts all of
+them. Allow only the controller's broker user to write there, and give agents
+another user.
 
 ### Know when a task sent everything
 
