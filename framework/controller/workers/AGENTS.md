@@ -88,6 +88,26 @@ including workers whose `Run` has not started. No runtime loop starts in assembl
   Prune expired or finished recipients even if cleanup notifications are dropped.
   Retire settled batches only through the processed event head; a periodic sweep
   must not discard a batch whose finish notification is still queued.
+- [Outbound](outbound/worker.go) saves what agents report to consumers outside
+  Commander and forwards it at least once. `Accept` returns after the save, because
+  the event consumer confirms the message to its agent next; forwarding never
+  delays or changes that reply. Saved messages are the only queue: a pass reads
+  what isn't marked as forwarded, so a restart needs no recovery of its own. Set
+  aside agent types that nobody receives and ask the bus about them again every
+  30 seconds; a message that fails holds back its own agent type only.
+  Keep per-type retry deadlines across arrivals and check them between publications. Only a
+  closed bus ends the controller. Without a store the worker refuses messages,
+  and without a publisher it only saves them.
+  [Outcomes](outbound/outcomes.go) saves Commander's own message for each task that
+  ended. It reads the saved events of an operation, which are the only record of
+  what ended: notifications from the operation worker just say when to look. An
+  operation is watched in the outbound store from before it is saved until it is
+  settled and a later read finds no more events; the other order would lose a task
+  that ends in between. `Recover` runs before the controller accepts commands: it
+  forgets watched operations that were never created and queues the others from
+  their first event. Cancelling or failing an operation ends its queued tasks
+  without an event for each. A failed save is tried again and never delays or
+  changes the operation.
 - [Operation worker](operation/worker.go) owns operation scheduling and recovery.
   Controller assembly supplies mandatory mission, operation and report stores, the same
   session worker, an explicit sharing capability and a typed coordination

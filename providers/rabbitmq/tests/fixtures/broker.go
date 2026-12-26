@@ -178,3 +178,16 @@ func (f *Broker) Context() context.Context { return f.ctx }
 func (f *Broker) Channel() *amqp.Channel { return f.client }
 
 func (f *Broker) TrackInbox(inbox comms.Inbox) { f.inboxes[inbox] = struct{}{} }
+
+// OutboundQueue binds a queue outside Commander to messages of agents.
+func (f *Broker) OutboundQueue(topic string) string {
+	f.t.Helper()
+	queue, err := f.client.QueueDeclare("", false, false, true, false, nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.client.QueueBind(queue.Name, topic, rabbitcomms.OutboundExchange, false, nil); err != nil {
+		f.t.Fatal(err)
+	}
+	return queue.Name
+}

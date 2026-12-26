@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/defos-ai/commander/framework/comms/messages"
+	"github.com/defos-ai/commander/framework/domain/outbound"
 )
 
 var (
@@ -12,6 +13,7 @@ var (
 	ErrDeliverySettled  = errors.New("delivery already settled with a different outcome")
 	ErrInboxInUse       = errors.New("inbox already has an active consumer")
 	ErrUnsupportedInbox = errors.New("inbox mode is not supported by this provider")
+	ErrNoConsumer       = errors.New("no consumer outside Commander receives this topic")
 )
 
 // Delivery identifies one received copy independently of Message.ID. Ack confirms
@@ -40,4 +42,13 @@ type Bus interface {
 	Publish(context.Context, string, messages.Message) error
 	Subscribe(context.Context, Inbox) (Subscription, error)
 	Close() error
+}
+
+// OutboundPublisher hands messages to consumers outside Commander, on the topic
+// of their agent type. Success means the bus will keep the message for at least
+// one consumer. ErrNoConsumer means that nobody receives the topic yet: the
+// caller keeps the message. Any other error leaves the outcome unknown, and
+// repeating the message is safe. A bus without such consumers doesn't implement it.
+type OutboundPublisher interface {
+	PublishOutbound(context.Context, outbound.Message) error
 }

@@ -17,6 +17,7 @@ type AgentResponse struct {
 	Server           AgentServerResponse          `json:"server"`
 	Responsibilities []string                     `json:"responsibilities"`
 	Tags             []string                     `json:"tags,omitempty"`
+	MessageTypes     []string                     `json:"message_types,omitempty"`
 	Dependencies     []AgentDependencyResponse    `json:"dependencies,omitempty"`
 	Actions          []ActionResponse             `json:"actions"`
 	DiscoveryScope   *AgentDiscoveryScopeResponse `json:"discovery_scope"`

@@ -14,6 +14,7 @@ type agentRuntime struct {
 	agent       *Agent
 	events      controllerevents.Client
 	checkpoints *checkpointClient
+	outbound    *outboundClient
 	questions   *questionClient
 	logs        *logClient
 	sharing     *sharedDataClient
@@ -22,6 +23,7 @@ type agentRuntime struct {
 
 func (r agentRuntime) Execute(ctx context.Context, call ActionCall, commandID string) (ActionOutput, error) {
 	ctx = context.WithValue(ctx, checkpointClientKey{}, r.checkpoints)
+	ctx = context.WithValue(ctx, outboundClientKey{}, r.outbound)
 	ctx = context.WithValue(ctx, questionClientKey{}, r.questions)
 	ctx = context.WithValue(ctx, logClientKey{}, r.logs)
 	ctx = context.WithValue(ctx, sharedDataClientKey{}, r.sharing)

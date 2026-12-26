@@ -14,6 +14,7 @@ import (
 	actionmodel "github.com/defos-ai/commander/framework/domain/actions"
 	agentmodel "github.com/defos-ai/commander/framework/domain/agents"
 	"github.com/defos-ai/commander/framework/domain/executions"
+	"github.com/defos-ai/commander/framework/domain/outbound"
 	"github.com/defos-ai/commander/framework/id"
 	"github.com/defos-ai/commander/framework/internal/state"
 )
@@ -274,6 +275,9 @@ func validateDescriptionState(description agentmodel.AgentSnapshot) error {
 		return err
 	}
 	if err := agentmodel.ValidateTags(description.Tags); err != nil {
+		return err
+	}
+	if err := outbound.ValidateTypes(description.MessageTypes); err != nil {
 		return err
 	}
 	sessionIDs := map[string]bool{}

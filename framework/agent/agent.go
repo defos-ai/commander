@@ -21,6 +21,7 @@ import (
 	actionmodel "github.com/defos-ai/commander/framework/domain/actions"
 	agentmodel "github.com/defos-ai/commander/framework/domain/agents"
 	"github.com/defos-ai/commander/framework/domain/artifacts"
+	"github.com/defos-ai/commander/framework/domain/outbound"
 	"github.com/defos-ai/commander/framework/id"
 )
 
@@ -35,7 +36,10 @@ type AgentConfig struct {
 	Responsibilities []string
 	// Tags group agents, for example "validation", so operators can spawn or
 	// stop a group at once; see agentmodel.ValidateTags.
-	Tags              []string
+	Tags []string
+	// MessageTypes lists the outbound messages that actions may send with
+	// action.SendMessage; see outbound.ValidateTypes.
+	MessageTypes      []string
 	Dependencies      []agentmodel.Dependency
 	Actions           []action.Executor
 	PublicConfig      json.RawMessage
@@ -83,6 +87,9 @@ func NewAgent(config AgentConfig) (*Agent, error) {
 	if err := agentmodel.ValidateTags(config.Tags); err != nil {
 		return nil, err
 	}
+	if err := outbound.ValidateTypes(config.MessageTypes); err != nil {
+		return nil, err
+	}
 	if err := validateActionDefinitions(config.Actions); err != nil {
 		return nil, err
 	}
@@ -104,6 +111,7 @@ func NewAgent(config AgentConfig) (*Agent, error) {
 	config.Actions = append([]action.Executor(nil), config.Actions...)
 	config.Responsibilities = append([]string(nil), config.Responsibilities...)
 	config.Tags = slices.Clone(config.Tags)
+	config.MessageTypes = slices.Clone(config.MessageTypes)
 	config.Dependencies = slices.Clone(config.Dependencies)
 	config.PublicConfig = append(json.RawMessage(nil), config.PublicConfig...)
 	secretRuntime, err := newSecretRuntime(config.Secrets, config.ID, string(config.Type), config.Actions)
@@ -197,6 +205,7 @@ func (a *Agent) Describe(runtime ...Runtime) AgentSnapshot {
 		Server:           a.config.Server,
 		Responsibilities: append([]string(nil), a.config.Responsibilities...),
 		Tags:             slices.Clone(a.config.Tags),
+		MessageTypes:     slices.Clone(a.config.MessageTypes),
 		Dependencies:     slices.Clone(a.config.Dependencies),
 		DiscoveryScope:   state.scope.Clone(), Config: append(json.RawMessage(nil), a.config.PublicConfig...),
 		Actions: make([]actionmodel.Action, 0, len(a.config.Actions)),
@@ -421,7 +430,7 @@ func (a *Agent) runAction(ctx, executionContext context.Context, run actionRun) 
 	if len(input) == 0 {
 		input = json.RawMessage(`{}`)
 	}
-	executionContext = withExecutionProviders(ctx, executionContext, call, run.commandID, description.Name, run.fromServer, local)
+	executionContext = a.withExecutionProviders(ctx, executionContext, call, run.commandID, description.Name, run.fromServer, local)
 	executionContext = action.WithSession(executionContext, call.Session)
 	var waits *workSecretWaits
 	if run.fromServer {
@@ -448,34 +457,37 @@ func (a *Agent) runAction(ctx, executionContext context.Context, run actionRun) 
 	return a.packageOutput(ctx, call.ActionName, result, run.commandID)
 }
 
-// withExecutionProviders sets the checkpoint, question and log providers. Server
+// withExecutionProviders sets the checkpoint, outbound, question and log providers. Server
 // work uses the clients the serving agent placed in ctx, and missing clients
 // leave providers nil. Standalone work uses only its local services.
-func withExecutionProviders(ctx, executionContext context.Context, call ActionCall, commandID, actionName string, fromServer bool, local Services) context.Context {
-	checkpoints, questions, logs := local.Checkpoints, local.Questions, local.Logs
+func (a *Agent) withExecutionProviders(ctx, executionContext context.Context, call ActionCall, commandID, actionName string, fromServer bool, local Services) context.Context {
 	if fromServer {
-		checkpoints, questions, logs = serverProviders(ctx, executionContext, call, commandID, actionName)
+		local = a.serverProviders(ctx, executionContext, call, commandID, actionName)
 	} else {
 		executionContext = action.WithSharedData(executionContext, local.SharedData)
 	}
-	executionContext = action.WithCheckpoints(executionContext, checkpoints)
-	executionContext = action.WithQuestions(executionContext, questions)
-	return action.WithLogs(executionContext, logs)
+	executionContext = action.WithCheckpoints(executionContext, local.Checkpoints)
+	executionContext = action.WithOutbound(executionContext, local.Outbound)
+	executionContext = action.WithQuestions(executionContext, local.Questions)
+	return action.WithLogs(executionContext, local.Logs)
 }
 
 // serverProviders builds providers from the clients the serving agent placed in ctx.
-func serverProviders(ctx, executionContext context.Context, call ActionCall, commandID, actionName string) (checkpoints action.CheckpointProvider, questions action.QuestionProvider, logs action.LogProvider) {
+func (a *Agent) serverProviders(ctx, executionContext context.Context, call ActionCall, commandID, actionName string) (services Services) {
 	if client, ok := ctx.Value(checkpointClientKey{}).(*checkpointClient); ok && client != nil {
-		checkpoints = &executionCheckpoints{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID}
+		services.Checkpoints = &executionCheckpoints{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID}
 	}
 	if client, ok := ctx.Value(questionClientKey{}).(*questionClient); ok && client != nil {
-		questions = &executionQuestions{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID,
+		services.Questions = &executionQuestions{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID,
 			deadline: consumers.CommandDeadline(executionContext)}
 	}
 	if client, ok := ctx.Value(logClientKey{}).(*logClient); ok && client != nil {
-		logs = &executionLogs{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID, actionName: actionName}
+		services.Logs = &executionLogs{client: client, lifetime: executionContext, commandID: commandID, operationID: call.OperationID, taskID: call.TaskID, actionName: actionName}
 	}
-	return checkpoints, questions, logs
+	if client, ok := ctx.Value(outboundClientKey{}).(*outboundClient); ok && client != nil && call.TaskID != "" {
+		services.Outbound = &executionOutbound{client: client, lifetime: executionContext, agent: a, call: call, commandID: commandID}
+	}
+	return services
 }
 
 func (a *Agent) packageOutput(ctx context.Context, name string, result action.Result, commandID string) (ActionOutput, error) {

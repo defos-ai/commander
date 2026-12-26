@@ -88,6 +88,7 @@ export function AgentDetails({ agent }: { agent: Agent }) {
       </li>)}</ul> : <p className="catalog-muted">{t($ => $.agents.noDependencies)}</p>}
     </section>
     <section className="catalog-section"><h2>{t($ => $.agents.tags)}</h2><Labels values={agent.tags} /></section>
+    <section className="catalog-section"><h2>{t($ => $.agents.messageTypes)}</h2><Labels values={agent.message_types} /></section>
     <section className="catalog-section"><h2>{t($ => $.agents.responsibilities)}</h2><Labels values={agent.responsibilities} /></section>
   </div>;
 }

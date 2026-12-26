@@ -60,6 +60,14 @@ artifact bytes and reports belong to the separate storage provider.
   a delayed insert. Identical retries retain their original position; conflicting
   content fails, and uncertain commit errors reach the caller for reconciliation.
   Logs never enlarge or rewrite execution records.
+- [`OutboundMongoStore`](outbound/outbound_mongo_store.go) keeps each message for
+  systems outside Commander in `outbound_messages`, as the exact bytes that are
+  forwarded; the other fields only serve queries and are checked against them.
+  A partial index covers messages that still have to be forwarded, so forwarded
+  ones can stay without slowing the worker down. Accepting a message and finishing a
+  task both write the task's document in `outbound_tasks` in their transaction, so
+  that one of two concurrent ones is repeated and sees the other. `outbound_operations`
+  holds the watched operations.
 - Initialize log collections/indexes and the counter before the first transaction.
   Reject unpositioned existing records or a counter inconsistent with the saved
   tail; do not backfill, reset or delete data. [`ListLogs`](executions/log_queries.go)

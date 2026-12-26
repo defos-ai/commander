@@ -78,6 +78,16 @@ Query saved operation logs through the
 [HTTP API](../../../apps/adapters/api/README.md#execution-logs)
 or MCP's [`operation_logs`](../../../apps/adapters/README.md#queries-and-artifacts).
 
+## Outbound messages
+
+Inside an action of an operation's task, call
+[`action.SendMessage`](../../agent/action/outbound.go) to report a typed fact to
+systems outside Commander. The controller saves the message, confirms it to the
+agent and forwards it on the topic of the agent's type. When the task ends, it sends
+the number of its messages on a topic of its own. See
+[outbound messages](../../../docs/features/outbound-messages.md) for the message
+types, limits and delivery.
+
 ## Shared data
 
 Inside an action served by `Agent.Serve`, use

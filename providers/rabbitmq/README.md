@@ -52,6 +52,15 @@ Inspect rejected or malformed messages in `commander.failed`. Recreate the bus
 and subscriptions after connection loss; reconnect and retries are not automatic.
 Handle uncertain publish outcomes without assuming exactly-once delivery.
 
+## Messages for systems outside Commander
+
+The controller forwards [agents' messages](../../docs/features/outbound-messages.md)
+to the durable topic exchange `commander.outbound`, with the routing key
+`commander.outbound.<agent type>`. Commander creates the exchange with the first
+message, or uses the one your system declared. Bind your own durable queue to it.
+The controller's broker user needs the right to configure and write to this
+exchange; agents don't use it.
+
 ## Development and testing
 
 Use a dedicated broker: tests change failed-queue bindings. From the repository root:

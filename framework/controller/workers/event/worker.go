@@ -42,6 +42,7 @@ type Dependencies struct {
 	Operations     operations.OperationStore
 	Artifacts      artifacts.ArtifactStore
 	Secrets        consumers.SecretEvents
+	Outbound       consumers.OutboundMessages
 	Sessions       SessionObserver
 	Sharing        ResultSharing
 	Coordination   Coordinator
@@ -78,7 +79,7 @@ func New(ctx context.Context, deps Dependencies) (*Worker, error) {
 		subscription: subscription, coordination: deps.Coordination, sessions: deps.Sessions, sharing: deps.Sharing, logger: deps.Logger,
 		consumer: consumers.EventConsumer{
 			Bus: deps.Bus, Inventory: deps.Inventory, Actions: deps.Actions, Executions: deps.Executions,
-			Operations: deps.Operations, Artifacts: deps.Artifacts, Secrets: deps.Secrets,
+			Operations: deps.Operations, Artifacts: deps.Artifacts, Secrets: deps.Secrets, Outbound: deps.Outbound,
 		},
 	}, nil
 }

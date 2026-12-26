@@ -36,6 +36,9 @@ type RabbitMQBus struct {
 	subs        map[*subscription]struct{}
 	closeOnce   sync.Once
 	closeErr    error
+
+	outboundMu       sync.Mutex
+	outboundDeclared bool
 }
 
 var _ comms.Bus = (*RabbitMQBus)(nil)

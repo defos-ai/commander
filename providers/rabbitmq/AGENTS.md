@@ -15,6 +15,12 @@ using AMQP 0-9-1. Keep broker behavior consistent with the
 - Publications are persistent and mandatory. Keep publication serialized so returns
   and confirmations correlate correctly; return `ErrUnroutable` for a missing route.
   Broker confirmation says nothing about application acceptance.
+- [`PublishOutbound`](comms/outbound.go) sends messages for systems outside Commander
+  to the durable topic exchange `commander.outbound`. Commander declares no queue
+  there: a mandatory publication without a queue returns `comms.ErrNoConsumer`, so
+  the controller keeps the message. Declare the exchange before the first message
+  only, on its own channel, so that agents need no rights on it and a refused
+  declaration leaves the publisher usable. Consumers declare it with the same settings.
 - Close transient subscriptions by unbinding before closing their connection;
   queue deletion alone can leave subsequent publications negatively confirmed.
   Keep durable inbox bindings intact when their consumers stop.

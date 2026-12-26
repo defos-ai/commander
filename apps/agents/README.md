@@ -67,6 +67,12 @@ Add bytes or local file paths to `Result.Artifacts`. See the browser agent's
 [capture-page action](https://github.com/defos-ai/commander-browser-agent/blob/v0.2.0/actions/capture_page.go)
 for an example returning screenshots.
 
+### Report findings to other systems
+
+Declare `AgentConfig.MessageTypes` and call `action.SendMessage` to send typed facts
+to a system outside Commander while a task still runs. See
+[outbound messages](../../docs/features/outbound-messages.md).
+
 ### Propose follow-up work
 
 Use `FuncConfig.NextActions` or `Result.NextActions` to return action names,

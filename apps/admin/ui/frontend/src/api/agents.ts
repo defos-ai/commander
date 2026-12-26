@@ -89,6 +89,7 @@ function isAgent(value: unknown): value is Agent {
     isObject(value.server) && typeof value.server.ip_address === 'string' && typeof value.server.hostname === 'string' &&
     isNullableStringArray(value.responsibilities) &&
     (value.tags === undefined || validTags(value.tags, 0)) &&
+    (value.message_types === undefined || isNullableStringArray(value.message_types)) &&
     (value.dependencies === undefined || (Array.isArray(value.dependencies) && value.dependencies.every(isDependency))) &&
     (value.actions === null || (Array.isArray(value.actions) && value.actions.every(isAction))) &&
     (value.discovery_scope === null || (isObject(value.discovery_scope) &&

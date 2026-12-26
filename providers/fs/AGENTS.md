@@ -10,6 +10,9 @@ database stores, artifact files and reports. See [README.md](README.md) for use.
 - Reuse `internal/jsonfile` for locking and publication. Shared filesystems must
   support file locks, atomic renames and hard links; process-local locking alone
   cannot protect stores shared by hosts.
+- Open an existing collection lock first; if missing, create it exclusively and
+  reopen a competing creator's file. Keep every attempt within the pinned root
+  and no-follow checks. Concurrent nonexclusive creation can fail on macOS.
 - Agent inventory reserves the first controller stop request under its inventory
   lock, retaining its command ID and timestamp with `stop_requested` status.
   Observations cannot supply, replace or clear that intent. Preserve it across
@@ -69,6 +72,17 @@ database stores, artifact files and reports. See [README.md](README.md) for use.
   head. Finish pending work before allocating another position. Identical retries
   retain the sequence and republish the original body bytes. Conflicting IDs never
   replace provenance or content; the controller verifies the saved execution claim.
+- [`OutboundFsStore`](outbound/outbound_fs_store.go) keeps each message for systems
+  outside Commander in its own file. One locked list per task decides which messages
+  are accepted, counted and forwarded; an entry with an outcome closes the task.
+  Write the message and the task's marker below `waiting/<agent type>` before the
+  list; remove the marker only when every listed message of that type is forwarded.
+  A message without a list entry was never confirmed and stays out of `Pending`.
+  Store the acceptance time with each entry and select the oldest pending metadata
+  across all task/topic markers, so fresh lower-sorted work cannot starve it after
+  reopen. Retain only a page of candidates and read only that page's message bodies.
+  Entries without acceptance times predate the field and drain before new work.
+  Markers below `operations` are the watched operations.
 - [Log queries](executions/log_queries.go) capture the committed head and read
   directly addressed positions in the requested append order, returning matches up to
   the requested limit or captured head. `AfterLogID` must identify a committed log

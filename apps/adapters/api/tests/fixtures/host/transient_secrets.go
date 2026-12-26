@@ -20,14 +20,8 @@ import (
 	"github.com/defos-ai/commander/framework/crypto"
 	"github.com/defos-ai/commander/framework/domain/secrets"
 	"github.com/defos-ai/commander/framework/id"
-	fsactions "github.com/defos-ai/commander/providers/fs/actions"
-	fsagents "github.com/defos-ai/commander/providers/fs/agents"
 	fsartifacts "github.com/defos-ai/commander/providers/fs/artifacts"
 	fscomms "github.com/defos-ai/commander/providers/fs/comms"
-	fsexecutions "github.com/defos-ai/commander/providers/fs/executions"
-	fsmissions "github.com/defos-ai/commander/providers/fs/missions"
-	fsoperations "github.com/defos-ai/commander/providers/fs/operations"
-	fsreports "github.com/defos-ai/commander/providers/fs/reports"
 	fssecrets "github.com/defos-ai/commander/providers/fs/secrets"
 )
 
@@ -62,21 +56,7 @@ func NewTransientSecretStack(t *testing.T) *TransientSecretStack {
 	bus, err := fscomms.NewFsBus(busPath)
 	require(err)
 	stack.Bus = fakes.NewTransientSecretBus(bus)
-	config := controller.ControllerConfig{TaskTimeout: 20 * time.Second, LeaseSweepInterval: 30 * time.Millisecond}
-	config.MissionStore, err = fsmissions.NewMissionFsStore(stack.database)
-	require(err)
-	config.OperationStore, err = fsoperations.NewOperationFsStore(stack.database)
-	require(err)
-	config.ExecutionStore, err = fsexecutions.NewExecutionFsStore(stack.database)
-	require(err)
-	config.AgentStore, err = fsagents.NewAgentFsStore(stack.database)
-	require(err)
-	config.ActionStore, err = fsactions.NewActionFsStore(stack.database)
-	require(err)
-	config.ArtifactStore, err = fsartifacts.NewArtifactFsStore(stack.database)
-	require(err)
-	config.ReportStore, err = fsreports.NewReportFsStore(storage)
-	require(err)
+	config := controllerConfig(t, fixture.Root)
 	stack.Secrets, err = fssecrets.NewSecretFsStore(stack.database)
 	require(err)
 	stack.Requests, err = fssecrets.NewRequestFsStore(stack.database)
