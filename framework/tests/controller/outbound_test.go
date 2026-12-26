@@ -98,6 +98,9 @@ func TestControllerChecksOutboundMessagesItself(t *testing.T) {
 		{"files of another task", agentevents.OutboundInvalid, func(_ *messages.Message, request *controllerevents.OutboundRequest) {
 			request.Artifact.CommandID = id.New()
 		}},
+		{"file name above the consumer limit", agentevents.OutboundInvalid, func(_ *messages.Message, request *controllerevents.OutboundRequest) {
+			request.Artifact.Files[0].Name = strings.Repeat("é", 201)
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := fixtures.NewOutbound(t)

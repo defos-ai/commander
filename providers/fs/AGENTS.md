@@ -75,6 +75,10 @@ database stores, artifact files and reports. See [README.md](README.md) for use.
   Write the message and the task's marker below `waiting/<agent type>` before the
   list; remove the marker only when every listed message of that type is forwarded.
   A message without a list entry was never confirmed and stays out of `Pending`.
+  Store the acceptance time with each entry and select the oldest pending metadata
+  across all task/topic markers, so fresh lower-sorted work cannot starve it after
+  reopen. Retain only a page of candidates and read only that page's message bodies.
+  Entries without acceptance times predate the field and drain before new work.
   Markers below `operations` are the watched operations.
 - [Log queries](executions/log_queries.go) capture the committed head and read
   directly addressed positions in the requested append order, returning matches up to

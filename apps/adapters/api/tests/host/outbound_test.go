@@ -66,6 +66,29 @@ func TestOutboundMessageErrorsReachTheAgent(t *testing.T) {
 	}
 }
 
+func TestOutboundFileNamesMatchTheConsumerLimit(t *testing.T) {
+	stack := hostfixtures.NewOutboundStack(t)
+	acceptedName := strings.Repeat("é", 200)
+
+	rejected := stack.Report(t, fakes.Report{Type: fakes.ReportedType, Data: json.RawMessage(`{}`),
+		Files: map[string]string{acceptedName + "é": "too long"}})
+	accepted := stack.Report(t, fakes.Report{Type: fakes.ReportedType, Data: json.RawMessage(`{}`),
+		Files: map[string]string{acceptedName: "within the limit"}})
+
+	if outcome := stack.Outcome(t, rejected.ID); outcome == "" {
+		t.Fatal("a file name above 200 characters was accepted")
+	}
+	if outcome := stack.Outcome(t, accepted.ID); outcome != "" {
+		t.Fatalf("a 200-character file name was refused: %s", outcome)
+	}
+	received := stack.AwaitReceived(t, 1)
+	if len(received) != 1 || received[0].TaskID != accepted.ID || len(received[0].Files) != 1 || received[0].Files[0].Name != acceptedName {
+		t.Fatalf("file-name validation changed or forwarded a rejected message: %+v", received)
+	}
+	assertFinished(t, stack.AwaitFinished(t, rejected.ID, 1), `{"status":"succeeded","message_count":0}`)
+	assertFinished(t, stack.AwaitFinished(t, accepted.ID, 1), `{"status":"succeeded","message_count":1}`)
+}
+
 func TestOutboundMessagesSurviveRestartsAndAbsentConsumers(t *testing.T) {
 	stack := hostfixtures.NewOutboundStack(t)
 

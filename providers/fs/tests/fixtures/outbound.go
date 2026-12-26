@@ -34,3 +34,28 @@ func RemoveOutboundBody(t *testing.T, root, messageID string) {
 		t.Fatal(err)
 	}
 }
+
+// RemoveOutboundAcceptanceTimes reproduces a task list written before the store
+// recorded acceptance times. Its accepted messages and delivery state stay intact.
+func RemoveOutboundAcceptanceTimes(t *testing.T, root, taskID string) {
+	t.Helper()
+	path := filepath.Join(root, "outbound", "tasks", taskID+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(data, &entries); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		delete(entry, "accepted_at")
+	}
+	data, err = json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

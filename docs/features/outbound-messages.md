@@ -47,8 +47,8 @@ err = action.SendMessage(ctx, action.OutboundMessage{
   characters, except `task.finished/v1`, which Commander sends itself. The API, MCP
   and Admin show them with the agent.
 - `Data` is one JSON object. A message holds at most 256 KiB, including its
-  envelope. Put larger content in `Files`, with unique names; the agent uploads
-  them as one artifact first.
+  envelope. Put larger content in `Files`, with unique names of at most 200
+  characters; the agent uploads them as one artifact first.
 - `SendMessage` returns after the controller saved the message. It fails with
   `outbound.ErrUndeclaredType` or `outbound.ErrTooLarge`, with
   `outbound.ErrTaskEnded` after the task ended or timed out, and with

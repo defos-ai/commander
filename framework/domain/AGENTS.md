@@ -121,7 +121,8 @@ applies to all domain packages below this directory.
 - [Outbound messages](outbound/message.go) are a contract with systems outside
   Commander: `Encode` is exactly what they receive, so keep field names, `files` as a
   list and unescaped text. `Validate` checks the whole envelope against
-  `MaxMessageSize`. Stores keep messages after forwarding; `MarkForwarded` only
+  `MaxMessageSize`, and file names contain at most 200 Unicode characters. Stores
+  keep messages after forwarding; `MarkForwarded` only
   removes them from `Pending`, and forgetting a mark repeats a message, never loses it.
   [`TaskOutcome`](outbound/task_outcome.go) makes the only messages Commander sends
   itself. `Store.Finish` counts and closes a task in one step with saving that

@@ -54,6 +54,68 @@ func TestOutboundMessagesStayPendingUntilForwardedAcrossReopen(t *testing.T) {
 	}
 }
 
+func TestOutboundOlderMessageIsNotOvertakenByNewTasksAcrossReopen(t *testing.T) {
+	for _, laterType := range []string{"recon-agent", "alpha-agent"} {
+		t.Run(laterType, func(t *testing.T) {
+			root := t.TempDir()
+			store := fixtures.OutboundStore(t, root)
+			older := fixtures.OutboundMessage("f0000000-0000-4000-8000-000000000000", "recon-agent")
+			// Source clocks do not determine when Commander accepted a message.
+			older.ObservedAt = older.ObservedAt.Add(time.Hour)
+			if err := store.Append(t.Context(), older); err != nil {
+				t.Fatal(err)
+			}
+			var later []outbound.Message
+
+			for range 4 {
+				newer := fixtures.OutboundMessage("00000000-0000-4000-8000-000000000000", laterType)
+				if err := store.Append(t.Context(), newer); err != nil {
+					t.Fatal(err)
+				}
+				later = append(later, newer)
+				if err := store.Append(t.Context(), older); err != nil {
+					t.Fatal(err)
+				}
+				store = fixtures.OutboundStore(t, root)
+
+				page, err := store.Pending(t.Context(), nil, 1)
+				if err != nil || len(page) != 1 || !page[0].Equal(older) {
+					t.Fatalf("new lower-sorted work overtook an accepted message: %v %v", page, err)
+				}
+			}
+			if err := store.MarkForwarded(t.Context(), older); err != nil {
+				t.Fatal(err)
+			}
+			assertPending(t, store, nil, later...)
+		})
+	}
+}
+
+func TestOutboundMessagesAcceptedBeforeTimestampsStillDrainFirst(t *testing.T) {
+	root := t.TempDir()
+	store := fixtures.OutboundStore(t, root)
+	older := fixtures.OutboundMessage("f0000000-0000-4000-8000-000000000000", "recon-agent")
+	if err := store.Append(t.Context(), older); err != nil {
+		t.Fatal(err)
+	}
+	fixtures.RemoveOutboundAcceptanceTimes(t, root, older.TaskID)
+	newer := fixtures.OutboundMessage("00000000-0000-4000-8000-000000000000", "alpha-agent")
+	store = fixtures.OutboundStore(t, root)
+
+	if err := store.Append(t.Context(), newer); err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.Pending(t.Context(), nil, 1)
+
+	if err != nil || len(page) != 1 || !page[0].Equal(older) {
+		t.Fatalf("previously accepted message did not retain priority: %v %v", page, err)
+	}
+	if err := store.MarkForwarded(t.Context(), older); err != nil {
+		t.Fatal(err)
+	}
+	assertPending(t, store, nil, newer)
+}
+
 func TestOutboundMessageWithAnInterruptedAppendIsNotForwarded(t *testing.T) {
 	root := t.TempDir()
 	store, message := fixtures.OutboundStore(t, root), fixtures.OutboundMessage(id.New(), "recon-agent")

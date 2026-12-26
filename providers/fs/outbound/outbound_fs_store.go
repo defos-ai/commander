@@ -2,6 +2,7 @@ package outbound
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/defos-ai/commander/framework/domain"
 	"github.com/defos-ai/commander/framework/domain/outbound"
@@ -30,6 +32,9 @@ type entry struct {
 	MessageID string `json:"message_id"`
 	AgentType string `json:"agent_type"`
 	Forwarded bool   `json:"forwarded"`
+	// AcceptedAt is assigned by the store, not the reporting agent. Reopening or
+	// repeating a message preserves its place ahead of newly accepted work.
+	AcceptedAt time.Time `json:"accepted_at,omitzero"`
 	// Outcome is set for Commander's own message about the end of the task.
 	Outcome string `json:"outcome,omitempty"`
 }
@@ -100,7 +105,7 @@ func (s *OutboundFsStore) add(ctx context.Context, entries []entry, message outb
 	if err := mark(s.waitingPath(message.AgentType, message.TaskID)); err != nil {
 		return nil, err
 	}
-	return append(entries, entry{MessageID: message.ID, AgentType: message.AgentType, Outcome: outcome}), nil
+	return append(entries, entry{MessageID: message.ID, AgentType: message.AgentType, Outcome: outcome, AcceptedAt: time.Now().UTC()}), nil
 }
 
 func (s *OutboundFsStore) Pending(ctx context.Context, exceptAgentTypes []string, limit int) ([]outbound.Message, error) {
@@ -110,11 +115,30 @@ func (s *OutboundFsStore) Pending(ctx context.Context, exceptAgentTypes []string
 	if err := domain.ValidatePageLimit(limit); err != nil {
 		return nil, err
 	}
-	agentTypes, err := names(filepath.Join(s.root, "waiting"), id.ValidType)
+	entries, err := s.pendingEntries(ctx, exceptAgentTypes, limit)
 	if err != nil {
 		return nil, err
 	}
 	var page []outbound.Message
+	for _, entry := range entries {
+		message, err := s.readMessage(ctx, entry.MessageID)
+		if err != nil {
+			return nil, fmt.Errorf("read accepted outbound message: %w", err)
+		}
+		page = append(page, message)
+	}
+	return page, nil
+}
+
+// pendingEntries keeps only the oldest page of metadata. It does not read any
+// message body outside that page. Entries written before acceptance timestamps
+// were recorded have zero times and drain before newly accepted work.
+func (s *OutboundFsStore) pendingEntries(ctx context.Context, exceptAgentTypes []string, limit int) ([]entry, error) {
+	agentTypes, err := names(filepath.Join(s.root, "waiting"), id.ValidType)
+	if err != nil {
+		return nil, err
+	}
+	var page []entry
 	for _, agentType := range agentTypes {
 		if slices.Contains(exceptAgentTypes, agentType) {
 			continue
@@ -127,15 +151,12 @@ func (s *OutboundFsStore) Pending(ctx context.Context, exceptAgentTypes []string
 			if page, err = s.appendWaiting(ctx, page, agentType, taskID, limit); err != nil {
 				return nil, err
 			}
-			if len(page) >= limit {
-				return page[:limit], nil
-			}
 		}
 	}
 	return page, nil
 }
 
-func (s *OutboundFsStore) appendWaiting(ctx context.Context, page []outbound.Message, agentType, taskID string, limit int) ([]outbound.Message, error) {
+func (s *OutboundFsStore) appendWaiting(ctx context.Context, page []entry, agentType, taskID string, limit int) ([]entry, error) {
 	entries, err := s.readTask(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -144,16 +165,15 @@ func (s *OutboundFsStore) appendWaiting(ctx context.Context, page []outbound.Mes
 		if entry.Forwarded || entry.AgentType != agentType {
 			continue
 		}
-		message, err := s.readMessage(ctx, entry.MessageID)
-		if err != nil {
-			return nil, fmt.Errorf("read accepted outbound message: %w", err)
-		}
-		page = append(page, message)
-		if len(page) == limit {
-			break
-		}
+		page = append(page, entry)
+		slices.SortFunc(page, earlier)
+		page = page[:min(len(page), limit)]
 	}
 	return page, nil
+}
+
+func earlier(a, b entry) int {
+	return cmp.Or(a.AcceptedAt.Compare(b.AcceptedAt), strings.Compare(a.MessageID, b.MessageID))
 }
 
 func (s *OutboundFsStore) MarkForwarded(ctx context.Context, message outbound.Message) error {

@@ -107,6 +107,9 @@ func validateFiles(files []File) error {
 		if !id.Valid(file.ArtifactID) {
 			return errors.New("outbound message file requires an artifact UUID")
 		}
+		if utf8.RuneCountInString(file.Name) > 200 {
+			return errors.New("outbound message file name must contain at most 200 characters")
+		}
 		stored := artifacts.ArtifactFile{ID: file.FileID, Name: file.Name, MediaType: file.MediaType, Size: file.Size, SHA256: file.SHA256}
 		if err := stored.Validate(); err != nil {
 			return fmt.Errorf("outbound message file: %w", err)

@@ -7,7 +7,8 @@ Send what agents find to systems outside Commander while their tasks still run.
 - Agents declare the types of messages they send in `AgentConfig.MessageTypes` and
   report typed facts with files through `action.SendMessage`. The controller accepts
   a message only from the agent that runs the task, checks its type and its limit of
-  256 KiB, and saves it before it confirms it to the agent.
+  256 KiB, and saves it before it confirms it to the agent. Outbound file names
+  contain at most 200 characters, matching the receiving message contract.
 - With RabbitMQ, the controller forwards saved messages to the durable topic exchange
   `commander.outbound` on `commander.outbound.<agent type>`, at least once and also
   after restarts. A message that no queue receives stays saved and is tried again.
@@ -17,7 +18,9 @@ Send what agents find to systems outside Commander while their tasks still run.
   for it. Receivers know from it when they have everything a task sent.
 - Timed-out tasks reject new messages even while outcome reporting is delayed or
   forwarding is disabled. Uploads end with their action or agent, retries continue
-  during a backlog, and filesystem reads stop at the requested page size.
+  during a backlog, and filesystem message bodies are read only up to the requested page size.
+- Filesystem outbound messages keep their acceptance time, so newly accepted work
+  cannot starve older pending messages across tasks, agent types or restarts.
 - The API, MCP and Admin show the message types of each agent.
 
 Upgrade needs no migration, and agents that send no messages need no change. With
