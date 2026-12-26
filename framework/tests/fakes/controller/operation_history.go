@@ -86,6 +86,9 @@ func (h *OperationHistory) ListEvents(_ context.Context, operationID string, aft
 	if operationID != operation.ID {
 		return nil, operations.ErrUnknownOperation
 	}
-	after := int(min(afterSequence, uint64(len(operation.Events))))
-	return operation.Events[after:min(after+limit, len(operation.Events))], nil
+	events := operation.Events
+	for len(events) > 0 && events[0].Sequence <= afterSequence {
+		events = events[1:]
+	}
+	return events[:min(limit, len(events))], nil
 }
