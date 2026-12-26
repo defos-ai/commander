@@ -21,6 +21,9 @@ Send what agents find to systems outside Commander while their tasks still run.
   during a backlog, and filesystem message bodies are read only up to the requested page size.
 - Filesystem outbound messages keep their acceptance time, so newly accepted work
   cannot starve older pending messages across tasks, agent types or restarts.
+  Validating each saved task list takes linear work as its message count grows.
+- Concurrent first writes share one filesystem collection lock without transient
+  missing-file errors on macOS.
 - The API, MCP and Admin show the message types of each agent.
 
 Upgrade needs no migration, and agents that send no messages need no change. With

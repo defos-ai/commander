@@ -10,6 +10,9 @@ database stores, artifact files and reports. See [README.md](README.md) for use.
 - Reuse `internal/jsonfile` for locking and publication. Shared filesystems must
   support file locks, atomic renames and hard links; process-local locking alone
   cannot protect stores shared by hosts.
+- Open an existing collection lock first; if missing, create it exclusively and
+  reopen a competing creator's file. Keep every attempt within the pinned root
+  and no-follow checks. Concurrent nonexclusive creation can fail on macOS.
 - Agent inventory reserves the first controller stop request under its inventory
   lock, retaining its command ID and timestamp with `stop_requested` status.
   Observations cannot supply, replace or clear that intent. Preserve it across

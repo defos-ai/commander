@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -58,4 +59,72 @@ func RemoveOutboundAcceptanceTimes(t *testing.T, root, taskID string) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// CorruptOutboundTask replaces the last accepted entry with invalid metadata.
+// Its restoration function retains the original list and message bodies.
+func CorruptOutboundTask(t *testing.T, root, taskID, corruption string) func() {
+	t.Helper()
+	path := filepath.Join(root, "outbound", "tasks", taskID+".json")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(original, &entries); err != nil {
+		t.Fatal(err)
+	}
+	last := entries[len(entries)-1]
+	switch corruption {
+	case "repeated message":
+		last["message_id"] = entries[0]["message_id"]
+	case "invalid message ID":
+		last["message_id"] = "not-a-uuid"
+	case "invalid agent type":
+		last["agent_type"] = "../invalid"
+	default:
+		t.Fatalf("unknown corruption: %s", corruption)
+	}
+	data, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.WriteFile(path, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// UnsafeOutboundTaskLock puts a symlink or directory at the persistent lock path.
+func UnsafeOutboundTaskLock(t *testing.T, root, taskID, kind string) (string, string) {
+	t.Helper()
+	lock := filepath.Join(root, "outbound", "tasks", taskID+".json.lock")
+	protected := filepath.Join(root, "untouched.json")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(protected, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	switch kind {
+	case "symlink":
+		err = os.Symlink(protected, lock)
+		if err != nil && runtime.GOOS == "windows" {
+			t.Skipf("creating symlinks requires Windows developer mode or administrator rights: %v", err)
+		}
+	case "directory":
+		err = os.Mkdir(lock, 0o700)
+	default:
+		t.Fatalf("unknown unsafe lock kind: %s", kind)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lock, protected
 }

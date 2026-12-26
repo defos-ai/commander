@@ -139,11 +139,13 @@ func TestOutboundMessagesOfOneTaskSerializeAcrossInstances(t *testing.T) {
 	root, taskID := t.TempDir(), id.New()
 	sent := make([]outbound.Message, 12)
 	var group sync.WaitGroup
+	start := make(chan struct{})
 
 	for index := range sent {
 		sent[index] = fixtures.OutboundMessage(taskID, "recon-agent")
 		store := fixtures.OutboundStore(t, root)
 		group.Go(func() {
+			<-start
 			if err := store.Append(t.Context(), sent[index]); err != nil {
 				t.Error(err)
 			}
@@ -154,6 +156,7 @@ func TestOutboundMessagesOfOneTaskSerializeAcrossInstances(t *testing.T) {
 			}
 		})
 	}
+	close(start)
 	group.Wait()
 
 	var waiting []outbound.Message
@@ -207,9 +210,11 @@ func TestOutboundTaskOutcomeCountsConcurrentMessages(t *testing.T) {
 	taskID, accepted := id.New(), atomic.Int64{}
 	outcome := outbound.TaskOutcome{OperationID: id.New(), TaskID: taskID, Status: operations.TaskSucceeded, EndedAt: time.Now()}
 	var group sync.WaitGroup
+	start := make(chan struct{})
 
 	for range 12 {
 		group.Go(func() {
+			<-start
 			switch err := store.Append(t.Context(), fixtures.OutboundMessage(taskID, "recon-agent")); {
 			case err == nil:
 				accepted.Add(1)
@@ -219,10 +224,12 @@ func TestOutboundTaskOutcomeCountsConcurrentMessages(t *testing.T) {
 		})
 	}
 	group.Go(func() {
+		<-start
 		if err := store.Finish(t.Context(), outcome); err != nil {
 			t.Error(err)
 		}
 	})
+	close(start)
 	group.Wait()
 
 	assertOutcomes(t, store, map[string][]string{taskID: {fmt.Sprintf(`{"status":"succeeded","message_count":%d}`, accepted.Load())}})
@@ -307,5 +314,69 @@ func TestOutboundPageDoesNotReadBeyondItsLimit(t *testing.T) {
 	}
 	if _, err := store.Pending(t.Context(), nil, 1); err == nil {
 		t.Fatal("missing body was hidden when its page was reached")
+	}
+}
+
+func TestOutboundCorruptTaskCannotBeDeliveredOrChangedUntilRestored(t *testing.T) {
+	for _, corruption := range []string{"repeated message", "invalid message ID", "invalid agent type"} {
+		t.Run(corruption, func(t *testing.T) {
+			root := t.TempDir()
+			store := fixtures.OutboundStore(t, root)
+			first := fixtures.OutboundMessage(id.New(), "recon-agent")
+			second := fixtures.OutboundMessage(first.TaskID, "recon-agent")
+			for _, message := range []outbound.Message{first, second} {
+				if err := store.Append(t.Context(), message); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restore := fixtures.CorruptOutboundTask(t, root, first.TaskID, corruption)
+			store = fixtures.OutboundStore(t, root)
+			outcome := outbound.TaskOutcome{OperationID: first.OperationID, TaskID: first.TaskID,
+				Status: operations.TaskSucceeded, EndedAt: first.ObservedAt.Add(time.Minute)}
+
+			if _, err := store.Pending(t.Context(), nil, 1); err == nil {
+				t.Fatal("corrupt accepted metadata was delivered")
+			}
+			if err := store.Append(t.Context(), fixtures.OutboundMessage(first.TaskID, "recon-agent")); err == nil {
+				t.Fatal("a message was accepted into a corrupt task")
+			}
+			if err := store.MarkForwarded(t.Context(), first); err == nil {
+				t.Fatal("a message in a corrupt task was marked as forwarded")
+			}
+			if err := store.Finish(t.Context(), outcome); err == nil {
+				t.Fatal("a corrupt task reported its accepted count")
+			}
+			restore()
+
+			assertPending(t, fixtures.OutboundStore(t, root), nil, first, second)
+		})
+	}
+}
+
+func TestOutboundUnsafeTaskLockIsRejectedBeforeAcceptance(t *testing.T) {
+	for _, kind := range []string{"symlink", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			store := fixtures.OutboundStore(t, root)
+			message := fixtures.OutboundMessage(id.New(), "recon-agent")
+			lock, protected := fixtures.UnsafeOutboundTaskLock(t, root, message.TaskID, kind)
+
+			if err := store.Append(t.Context(), message); err == nil {
+				t.Fatal("an unsafe task lock allowed message acceptance")
+			}
+			assertPending(t, store, nil)
+			data, err := os.ReadFile(protected)
+			if err != nil || string(data) != "untouched" {
+				t.Fatalf("unsafe lock changed another file: %q, %v", data, err)
+			}
+			if err := os.Remove(lock); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Append(t.Context(), message); err != nil {
+				t.Fatal(err)
+			}
+
+			assertPending(t, fixtures.OutboundStore(t, root), nil, message)
+		})
 	}
 }

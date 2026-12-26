@@ -310,10 +310,13 @@ func decodeEntries(data []byte) ([]entry, error) {
 	if err := decode(data, &entries); err != nil {
 		return nil, fmt.Errorf("outbound messages of a task: %w", err)
 	}
-	for index, entry := range entries {
-		if !id.Valid(entry.MessageID) || !id.ValidType(entry.AgentType) || position(entries, entry.MessageID) != index {
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		_, repeated := seen[entry.MessageID]
+		if !id.Valid(entry.MessageID) || !id.ValidType(entry.AgentType) || repeated {
 			return nil, errors.New("outbound messages of a task contain an invalid or repeated entry")
 		}
+		seen[entry.MessageID] = struct{}{}
 	}
 	return entries, nil
 }

@@ -17,11 +17,19 @@ func openRootFile(root *os.Root, name string, create bool) (*os.File, error) {
 	defer directory.Close()
 	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
 	if create {
-		flags = unix.O_RDWR | unix.O_CREAT | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
+		flags = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
 	}
 	// openRegular accepts one local filename, so no parent traversal can occur
 	// between this directory handle and the final no-follow open.
 	fd, err := unix.Openat(int(directory.Fd()), name, flags, 0600)
+	if create && errors.Is(err, unix.ENOENT) {
+		// Concurrent O_CREAT opens can fail with ENOENT on macOS. Exclusive
+		// creation identifies a competing creator, whose file we then open.
+		fd, err = unix.Openat(int(directory.Fd()), name, flags|unix.O_CREAT|unix.O_EXCL, 0600)
+		if errors.Is(err, unix.EEXIST) {
+			fd, err = unix.Openat(int(directory.Fd()), name, flags, 0600)
+		}
+	}
 	if err != nil {
 		return nil, &os.PathError{Op: "openat", Path: name, Err: err}
 	}
