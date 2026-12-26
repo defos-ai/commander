@@ -41,10 +41,8 @@ func newControllerRequests[Reply any](service context.Context, agentID string, e
 // also when the caller supplies a detached context.
 func (r *controllerRequests[Reply]) send(caller, lifetime context.Context, message messages.Message, accepts func(Reply) bool) (Reply, error) {
 	var none Reply
-	ctx, cancel := context.WithCancel(caller)
-	stopExecution := context.AfterFunc(lifetime, cancel)
-	stopService := context.AfterFunc(r.service, cancel)
-	defer func() { stopExecution(); stopService(); cancel() }()
+	ctx, cancel := r.requestContext(caller, lifetime)
+	defer cancel()
 	request := controllerRequest[Reply]{message: message, accepts: accepts, reply: make(chan Reply, 1)}
 	r.mu.Lock()
 	r.pending[message.ID] = request
@@ -57,14 +55,12 @@ func (r *controllerRequests[Reply]) send(caller, lifetime context.Context, messa
 	ticker := time.NewTicker(controllerRequestInterval)
 	defer ticker.Stop()
 	for {
-		// AfterFunc wakes detached waits asynchronously; check the owning
-		// lifetimes directly too before publishing or accepting a reply.
+		// Check owners directly because AfterFunc cancellation is asynchronous.
 		if err := requestCanceled(ctx, lifetime, r.service); err != nil {
 			return none, err
 		}
 		publication, done := context.WithTimeout(ctx, controllerRequestTimeout)
-		// A publication error is not proof of non-delivery. Only the identical
-		// request may repeat; never rerun the action here.
+		// An uncertain publication repeats only the identical request.
 		_ = r.events.Publish(publication, message)
 		done()
 		select {
@@ -78,6 +74,13 @@ func (r *controllerRequests[Reply]) send(caller, lifetime context.Context, messa
 		case <-ticker.C:
 		}
 	}
+}
+
+func (r *controllerRequests[Reply]) requestContext(caller, lifetime context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(caller)
+	stopExecution := context.AfterFunc(lifetime, cancel)
+	stopService := context.AfterFunc(r.service, cancel)
+	return ctx, func() { stopExecution(); stopService(); cancel() }
 }
 
 // receive hands a reply to the request it answers and ignores any other message.

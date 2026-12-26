@@ -36,6 +36,8 @@ func (r *executionOutbound) SendMessage(ctx context.Context, message action.Outb
 	if !slices.Contains(r.agent.config.MessageTypes, message.Type) {
 		return fmt.Errorf("%w: add %q to AgentConfig.MessageTypes", outbound.ErrUndeclaredType, message.Type)
 	}
+	ctx, cancel := r.client.requestContext(ctx, r.lifetime)
+	defer cancel()
 	request := controllerevents.OutboundRequest{CommandID: r.commandID, Type: message.Type,
 		ObservedAt: message.ObservedAt.UTC(), Data: message.Data}
 	// Check the content before storing files, and the whole message with them.

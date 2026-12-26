@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/defos-ai/commander/framework/comms"
 	agentevents "github.com/defos-ai/commander/framework/comms/clients/agent/events"
@@ -13,6 +14,7 @@ import (
 	agentmodel "github.com/defos-ai/commander/framework/domain/agents"
 	"github.com/defos-ai/commander/framework/domain/artifacts"
 	"github.com/defos-ai/commander/framework/domain/executions"
+	"github.com/defos-ai/commander/framework/domain/operations"
 	"github.com/defos-ai/commander/framework/domain/outbound"
 )
 
@@ -27,6 +29,7 @@ type OutboundMessages interface {
 type OutboundConsumer struct {
 	Inventory  agentmodel.AgentStore
 	Executions executions.ExecutionStore
+	Operations operations.OperationStore
 	Artifacts  artifacts.ArtifactStore
 	Messages   OutboundMessages
 	Bus        comms.Bus
@@ -49,6 +52,13 @@ func (c OutboundConsumer) Consume(ctx context.Context, message messages.Message)
 		return err
 	}
 	if record.Result != nil {
+		return c.respond(ctx, message, agentevents.OutboundTaskEnded)
+	}
+	task, err := c.Operations.GetTask(ctx, message.OperationID, message.TaskID)
+	if err != nil {
+		return fmt.Errorf("read task of outbound message: %w", err)
+	}
+	if task.Status != operations.TaskRunning || task.DeadlineAt != nil && !task.DeadlineAt.After(time.Now()) {
 		return c.respond(ctx, message, agentevents.OutboundTaskEnded)
 	}
 	agent, err := c.Inventory.Get(ctx, message.AgentID)

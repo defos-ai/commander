@@ -127,65 +127,78 @@ func (w *Worker) run(ctx context.Context) error {
 	return err
 }
 
+// forwardSaved keeps retry deadlines across arrivals and checks them between
+// publications, including while another agent type has a continuous backlog.
 func (w *Worker) forwardSaved(ctx context.Context) error {
-	// Agent types without a consumer wait together, so that every new message
-	// doesn't ask the bus about them again.
-	var unreceived []string
-	var askAgain <-chan time.Time
+	deferred := make(map[string]retryMessage)
 	for ctx.Err() == nil {
-		skipped, err := w.forward(ctx, unreceived)
-		if errors.Is(err, comms.ErrClosed) && ctx.Err() == nil {
-			return fmt.Errorf("forward outbound messages: %w", err)
+		excluded, delay, due := retrySchedule(deferred, time.Now())
+		if due != nil {
+			delete(deferred, due.AgentType)
+			if err := w.forwardMessage(ctx, *due, deferred); err != nil {
+				return err
+			}
+			continue
 		}
-		var tryAgain <-chan time.Time
-		if err != nil && ctx.Err() == nil {
-			w.logger.Warn("outbound messages wait for another try", "error", err.Error())
-			tryAgain = time.After(failureInterval)
+		page, err := w.store.Pending(ctx, excluded, 1)
+		if err != nil {
+			w.logger.Warn("read outbound messages", "error", err.Error())
+			delay = failureInterval
+		} else if len(page) != 0 {
+			if err := w.forwardMessage(ctx, page[0], deferred); err != nil {
+				return err
+			}
+			continue
 		}
-		if len(skipped) != 0 && askAgain == nil {
-			askAgain = time.After(noConsumerInterval)
-		}
-		unreceived = skipped
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 		case <-w.saved:
-		case <-tryAgain:
-		case <-askAgain:
-			unreceived, askAgain = nil, nil
+		case <-timer.C:
 		}
+		timer.Stop()
 	}
 	return nil
 }
 
-// forward publishes every saved message except those of the given agent types.
-// It returns these types and any other whose messages nobody receives. A message
-// that fails holds back the rest of its agent type only, and is returned as the
-// error once the others are out.
-func (w *Worker) forward(ctx context.Context, unreceived []string) ([]string, error) {
-	unreceived = slices.Clone(unreceived)
-	var failed []string
-	var failures error
-	for {
-		page, err := w.store.Pending(ctx, slices.Concat(unreceived, failed), pageSize)
-		if err != nil || len(page) == 0 {
-			return unreceived, errors.Join(failures, err)
-		}
-		for _, message := range page {
-			if slices.Contains(unreceived, message.AgentType) || slices.Contains(failed, message.AgentType) {
-				continue
+type retryMessage struct {
+	message outbound.Message
+	at      time.Time
+}
+
+// retrySchedule chooses the oldest due message independently of storage ordering.
+func retrySchedule(deferred map[string]retryMessage, now time.Time) ([]string, time.Duration, *outbound.Message) {
+	var excluded []string
+	var due *outbound.Message
+	var earliest time.Time
+	delay := noConsumerInterval
+	for agentType, retry := range deferred {
+		excluded = append(excluded, agentType)
+		if !retry.at.After(now) {
+			if due == nil || retry.at.Before(earliest) {
+				message := retry.message
+				due, earliest = &message, retry.at
 			}
-			switch err := w.publish(ctx, message); {
-			case errors.Is(err, comms.ErrNoConsumer):
-				unreceived = append(unreceived, message.AgentType)
-				w.announce(message.AgentType)
-			case errors.Is(err, comms.ErrClosed) || ctx.Err() != nil:
-				return unreceived, err
-			case err != nil:
-				failed = append(failed, message.AgentType)
-				failures = errors.Join(failures, fmt.Errorf("message %s of %s: %w", message.ID, message.AgentType, err))
-			}
+		} else {
+			delay = min(delay, retry.at.Sub(now))
 		}
 	}
+	return excluded, delay, due
+}
+
+func (w *Worker) forwardMessage(ctx context.Context, message outbound.Message, deferred map[string]retryMessage) error {
+	err := w.publish(ctx, message)
+	switch {
+	case errors.Is(err, comms.ErrClosed) && ctx.Err() == nil:
+		return fmt.Errorf("forward outbound messages: %w", err)
+	case errors.Is(err, comms.ErrNoConsumer):
+		deferred[message.AgentType] = retryMessage{message: message.Clone(), at: time.Now().Add(noConsumerInterval)}
+		w.announce(message.AgentType)
+	case err != nil && ctx.Err() == nil:
+		deferred[message.AgentType] = retryMessage{message: message.Clone(), at: time.Now().Add(failureInterval)}
+		w.logger.Warn("outbound message waits for another try", "message_id", message.ID, "error", err.Error())
+	}
+	return nil
 }
 
 func (w *Worker) publish(ctx context.Context, message outbound.Message) error {

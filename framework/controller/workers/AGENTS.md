@@ -94,7 +94,8 @@ including workers whose `Run` has not started. No runtime loop starts in assembl
   delays or changes that reply. Saved messages are the only queue: a pass reads
   what isn't marked as forwarded, so a restart needs no recovery of its own. Set
   aside agent types that nobody receives and ask the bus about them again every
-  30 seconds; a message that fails holds back its own agent type only. Only a
+  30 seconds; a message that fails holds back its own agent type only.
+  Keep per-type retry deadlines across arrivals and check them between publications. Only a
   closed bus ends the controller. Without a store the worker refuses messages,
   and without a publisher it only saves them.
   [Outcomes](outbound/outcomes.go) saves Commander's own message for each task that

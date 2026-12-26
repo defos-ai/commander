@@ -15,6 +15,9 @@ Send what agents find to systems outside Commander while their tasks still run.
 - When a task ends, Commander sends its status and the number of its messages as
   `task.finished/v1` on `commander.outbound.commander`, and accepts no more messages
   for it. Receivers know from it when they have everything a task sent.
+- Timed-out tasks reject new messages even while outcome reporting is delayed or
+  forwarding is disabled. Uploads end with their action or agent, retries continue
+  during a backlog, and filesystem reads stop at the requested page size.
 - The API, MCP and Admin show the message types of each agent.
 
 Upgrade needs no migration, and agents that send no messages need no change. With

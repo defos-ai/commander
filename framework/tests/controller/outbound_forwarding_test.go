@@ -61,3 +61,33 @@ func TestOutboundMessageThatFailsHoldsBackItsAgentTypeOnly(t *testing.T) {
 		}
 	})
 }
+
+func TestOutboundRetriesWhileAnotherTypeHasABacklog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		receivers := fakes.NewOutboundReceivers()
+		receivers.Answer("recon-agent", comms.ErrNoConsumer)
+		worker := fixtures.StartOutboundWorker(t, fakes.SlowOutboundReceiver{OutboundReceivers: receivers})
+		waiting := fixtures.OutboundMessage("recon-agent")
+		if err := worker.Accept(t.Context(), waiting); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		for range 120 {
+			if err := worker.Accept(t.Context(), fixtures.OutboundMessage("alpha-agent")); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		time.Sleep(20 * time.Second)
+		receivers.Answer("recon-agent", nil)
+		time.Sleep(12 * time.Second)
+		synctest.Wait()
+
+		if !slices.Contains(receivers.Received(), waiting.ID) {
+			t.Fatal("retry waited for the other type's backlog")
+		}
+		if len(receivers.Received()) >= 121 {
+			t.Fatal("backlog finished before the retry was checked")
+		}
+	})
+}

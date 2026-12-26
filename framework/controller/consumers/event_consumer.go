@@ -58,7 +58,7 @@ func (c EventConsumer) Consume(ctx context.Context, message messages.Message) er
 	case controllerevents.CheckpointRequested:
 		return (CheckpointConsumer{Executions: c.Executions, Bus: c.Bus}).Consume(ctx, message)
 	case controllerevents.OutboundRequested:
-		return (OutboundConsumer{Inventory: c.Inventory, Executions: c.Executions, Artifacts: c.Artifacts, Messages: c.Outbound, Bus: c.Bus}).Consume(ctx, message)
+		return (OutboundConsumer{Operations: c.Operations, Inventory: c.Inventory, Executions: c.Executions, Artifacts: c.Artifacts, Messages: c.Outbound, Bus: c.Bus}).Consume(ctx, message)
 	case controllerevents.QuestionRequested:
 		return (QuestionConsumer{Executions: c.Executions, Operations: c.Operations, Bus: c.Bus}).Consume(ctx, message)
 	case controllerevents.ExecutionLogged:

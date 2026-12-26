@@ -101,3 +101,37 @@ func assertFinished(t *testing.T, finished []outbound.Message, want ...string) {
 		t.Fatalf("got task messages %v, want %v", got, want)
 	}
 }
+
+func TestInterruptedTaskRefusesMessagesBeforeOutcomeReporting(t *testing.T) {
+	for _, saveOnly := range []bool{false, true} {
+		name := "delayed outcome"
+		if saveOnly {
+			name = "save only"
+		}
+		t.Run(name, func(t *testing.T) {
+			stack := hostfixtures.NewOutboundStack(t)
+			stack.StopController(t)
+			stack.TaskTimeout = 2 * time.Second
+			stack.SaveOnly = saveOnly
+			stack.StartController(t, fakes.OutcomesLost{Store: stack.Store})
+			task := stack.Report(t, fakes.Report{Type: fakes.ReportedType, Data: json.RawMessage("{}"), Hold: "after", Again: true})
+			stack.Await(t, func() bool { return stack.Task(t, task.ID).Status == "interrupted" })
+
+			stack.Reporter.Release()
+			if got := stack.LateOutcome(t, task.ID); got != outbound.ErrTaskEnded.Error() {
+				t.Fatalf("late message returned %q", got)
+			}
+
+			if saveOnly {
+				page, err := stack.Store.Pending(t.Context(), nil, 100)
+				if err != nil || len(page) != 1 {
+					t.Fatalf("save-only store accepted a late message: %v %v", page, err)
+				}
+			} else {
+				stack.StopController(t)
+				stack.StartController(t, stack.Store)
+				assertFinished(t, stack.AwaitFinished(t, task.ID, 2), `{"status":"interrupted","message_count":1}`, `{"status":"succeeded","message_count":1}`)
+			}
+		})
+	}
+}

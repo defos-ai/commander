@@ -124,7 +124,7 @@ func (s *OutboundFsStore) Pending(ctx context.Context, exceptAgentTypes []string
 			return nil, err
 		}
 		for _, taskID := range tasks {
-			if page, err = s.appendWaiting(ctx, page, agentType, taskID); err != nil {
+			if page, err = s.appendWaiting(ctx, page, agentType, taskID, limit); err != nil {
 				return nil, err
 			}
 			if len(page) >= limit {
@@ -135,7 +135,7 @@ func (s *OutboundFsStore) Pending(ctx context.Context, exceptAgentTypes []string
 	return page, nil
 }
 
-func (s *OutboundFsStore) appendWaiting(ctx context.Context, page []outbound.Message, agentType, taskID string) ([]outbound.Message, error) {
+func (s *OutboundFsStore) appendWaiting(ctx context.Context, page []outbound.Message, agentType, taskID string, limit int) ([]outbound.Message, error) {
 	entries, err := s.readTask(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -149,6 +149,9 @@ func (s *OutboundFsStore) appendWaiting(ctx context.Context, page []outbound.Mes
 			return nil, fmt.Errorf("read accepted outbound message: %w", err)
 		}
 		page = append(page, message)
+		if len(page) == limit {
+			break
+		}
 	}
 	return page, nil
 }

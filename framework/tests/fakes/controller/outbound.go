@@ -3,7 +3,9 @@ package fakes
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/defos-ai/commander/framework/domain/agents"
 	"github.com/defos-ai/commander/framework/domain/artifacts"
@@ -134,7 +136,9 @@ func (d *OutboundDatabase) Pending(_ context.Context, exceptAgentTypes []string,
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var page []outbound.Message
-	for _, message := range d.pending {
+	pending := slices.Clone(d.pending)
+	slices.SortFunc(pending, func(a, b outbound.Message) int { return strings.Compare(a.AgentType, b.AgentType) })
+	for _, message := range pending {
 		if len(page) < limit && !slices.Contains(exceptAgentTypes, message.AgentType) {
 			page = append(page, message.Clone())
 		}
@@ -190,4 +194,18 @@ func (r *OutboundReceivers) Received() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.received)
+}
+
+// SlowOutboundReceiver delays successful publications while recon has no queue.
+type SlowOutboundReceiver struct{ *OutboundReceivers }
+
+func (r SlowOutboundReceiver) PublishOutbound(ctx context.Context, message outbound.Message) error {
+	if message.AgentType != "recon-agent" {
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return r.OutboundReceivers.PublishOutbound(ctx, message)
 }

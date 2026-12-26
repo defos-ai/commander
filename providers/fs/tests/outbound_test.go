@@ -222,3 +222,28 @@ func assertPending(t *testing.T, store outbound.Store, exceptAgentTypes []string
 		}
 	}
 }
+
+func TestOutboundPageDoesNotReadBeyondItsLimit(t *testing.T) {
+	root := t.TempDir()
+	store := fixtures.OutboundStore(t, root)
+	first := fixtures.OutboundMessage(id.New(), "recon-agent")
+	second := fixtures.OutboundMessage(first.TaskID, "recon-agent")
+	for _, message := range []outbound.Message{first, second} {
+		if err := store.Append(t.Context(), message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixtures.RemoveOutboundBody(t, root, second.ID)
+
+	page, err := store.Pending(t.Context(), nil, 1)
+
+	if err != nil || len(page) != 1 || page[0].ID != first.ID {
+		t.Fatalf("first page read a later body: %v %v", page, err)
+	}
+	if err := store.MarkForwarded(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pending(t.Context(), nil, 1); err == nil {
+		t.Fatal("missing body was hidden when its page was reached")
+	}
+}

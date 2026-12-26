@@ -2,6 +2,8 @@ package fixtures
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -23,4 +25,12 @@ func OutboundMessage(taskID, agentType string) outbound.Message {
 	return outbound.Message{ID: id.New(), Type: "service.observed/v1", AgentType: agentType, AgentID: agentType + "-00000001",
 		OperationID: "7b1a0c4e-3f6d-4c52-9a55-0f2f9f2d7a11", TaskID: taskID, ObservedAt: time.Date(2026, 12, 25, 9, 30, 0, 123456789, time.UTC),
 		Data: json.RawMessage(`{"port":443,"banner":"<nginx>"}`)}
+}
+
+// RemoveOutboundBody simulates a missing accepted message on disk.
+func RemoveOutboundBody(t *testing.T, root, messageID string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(root, "outbound", "messages", messageID+".json")); err != nil {
+		t.Fatal(err)
+	}
 }

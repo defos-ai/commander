@@ -15,6 +15,7 @@ import (
 	"github.com/defos-ai/commander/framework/domain/agents"
 	"github.com/defos-ai/commander/framework/domain/artifacts"
 	"github.com/defos-ai/commander/framework/domain/executions"
+	"github.com/defos-ai/commander/framework/domain/operations"
 	"github.com/defos-ai/commander/framework/domain/outbound"
 	"github.com/defos-ai/commander/framework/id"
 	"github.com/defos-ai/commander/framework/internal/state"
@@ -46,7 +47,12 @@ func NewOutbound(t *testing.T) *Outbound {
 		State:      &fakes.OutboundState{}, Bus: &fakes.SecretPublishBus{}, Files: output.Artifacts[0],
 	}
 	fixture.Inventory.Register(agent)
-	fixture.Consumer = consumers.EventConsumer{Executions: fixture.Executions, Inventory: fixture.Inventory, Artifacts: fixture.State,
+	history := fakes.NewOperationHistory(0)
+	history.Change(func(op *operations.Operation) {
+		op.ID = command.OperationID
+		op.Tasks = []operations.Task{{ID: command.TaskID, OperationID: command.OperationID, Status: operations.TaskRunning}}
+	})
+	fixture.Consumer = consumers.EventConsumer{Operations: history, Executions: fixture.Executions, Inventory: fixture.Inventory, Artifacts: fixture.State,
 		Outbound: fixture.State, Bus: fixture.Bus, State: state.New(t.Context(), time.Hour)}
 	return fixture
 }

@@ -31,6 +31,7 @@ type OutboundStack struct {
 	Consumer      *fakes.OutboundConsumer
 	Store         outbound.Store
 	Context       context.Context
+	SaveOnly      bool
 	TaskTimeout   time.Duration // of the next controller
 	cancel        context.CancelFunc
 	root          string
@@ -73,7 +74,10 @@ func (s *OutboundStack) StartController(t *testing.T, store outbound.Store) {
 	config := controllerConfig(t, s.root)
 	config.TaskTimeout = s.TaskTimeout
 	if store != nil {
-		config.OutboundStore, config.OutboundPublisher = store, s.Consumer
+		config.OutboundStore = store
+		if !s.SaveOnly {
+			config.OutboundPublisher = s.Consumer
+		}
 	}
 	s.controller, err = controller.NewController(s.Context, bus, config)
 	require(t, err)
