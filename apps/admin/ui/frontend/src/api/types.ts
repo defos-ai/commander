@@ -86,6 +86,8 @@ export interface Agent {
   responsibilities: string[] | null;
   /** Groups the agent declares, such as "validation". */
   tags?: string[];
+  /** Outbound messages the agent may send, such as "service.observed/v1". */
+  message_types?: string[];
   dependencies?: AgentDependency[];
   actions: Action[] | null;
   discovery_scope: { paths: string[] | null; services: string[] | null } | null;

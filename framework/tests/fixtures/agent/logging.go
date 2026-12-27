@@ -12,6 +12,7 @@ import (
 	controllerevents "github.com/defos-ai/commander/framework/comms/clients/controller/events"
 	"github.com/defos-ai/commander/framework/comms/messages"
 	"github.com/defos-ai/commander/framework/domain/actions"
+	"github.com/defos-ai/commander/framework/domain/artifacts"
 	fakes "github.com/defos-ai/commander/framework/tests/fakes/agent"
 )
 
@@ -42,9 +43,13 @@ func LoggingAction(t *testing.T, run func(context.Context) error) action.Executo
 
 func StartLoggingAgent(t *testing.T, parent context.Context, executor action.Executor, config fakes.LogBusConfig) *LoggingAgent {
 	t.Helper()
+	return startLoggingAgent(t, parent, StateAgent(t, executor), config)
+}
+
+func startLoggingAgent(t *testing.T, parent context.Context, runtime *agent.Agent, config fakes.LogBusConfig) *LoggingAgent {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	t.Cleanup(cancel)
-	runtime := StateAgent(t, executor)
 	fixture := &LoggingAgent{Runtime: runtime, Bus: fakes.NewLogBus(runtime.ID(), config),
 		ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	t.Cleanup(func() { fixture.Stop(t) })
@@ -129,4 +134,16 @@ func StateAgent(t *testing.T, actions ...action.Executor) *agent.Agent {
 		t.Fatal(err)
 	}
 	return runtime
+}
+
+func StartOutboundAgent(t *testing.T, executor action.Executor, files artifacts.ArtifactFileStore) *LoggingAgent {
+	t.Helper()
+	noHeartbeat := time.Duration(0)
+	runtime, err := agent.NewAgent(agent.AgentConfig{Type: "fixture", Actions: []action.Executor{executor},
+		MessageTypes: []string{"test.observed/v1"}, ArtifactFileStore: files, HeartbeatInterval: &noHeartbeat,
+		Server: agent.ServerInfo{IPAddress: "127.0.0.1", Hostname: "fixture"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return startLoggingAgent(t, t.Context(), runtime, fakes.LogBusConfig{})
 }

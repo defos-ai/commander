@@ -46,6 +46,10 @@
   immutable saves reuse their request identity while the action is active.
   Controller replies follow saved-claim validation and durable persistence.
   This does not extend adapter mutation replay or authorize rerunning an action.
+- Outbound message requests are explicitly retryable in the same way: the request ID
+  is the message ID. [`OutboundPublisher`](bus.go) reports `ErrNoConsumer` when no
+  queue keeps a message; every other failure leaves the outcome unknown, and the
+  controller repeats the message under its ID.
 - `agents.stop` carries `StopAgentsCommand.Selector`, never a match set computed
   by an adapter. Its `agents.StopSelector` accepts exact type/version/hostname
   criteria and an operator-supplied `IDs` list (`ids` on the wire).

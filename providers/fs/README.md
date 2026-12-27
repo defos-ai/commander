@@ -32,6 +32,11 @@ For an external project, follow the [local module setup](../../apps/agents/READM
 Keep state directories inaccessible to untrusted writers. Shared filesystems must
 support file locks, atomic renames and hard links.
 
+## Messages for systems outside Commander
+
+The filesystem database saves [agents' messages](../../docs/features/outbound-messages.md),
+but the filesystem bus has no consumers outside Commander. Use RabbitMQ to receive them.
+
 ## Encrypted secrets
 
 Use [`NewSecretFsStore`](secrets/secret_fs_store.go) with the

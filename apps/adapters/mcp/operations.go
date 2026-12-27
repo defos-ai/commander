@@ -85,8 +85,9 @@ type OperationEventsResult struct {
 }
 
 type OperationTasksResult struct {
-	Tasks      []taskSummary `json:"tasks"`
-	NextCursor string        `json:"next_cursor"`
+	OperationID string        `json:"operation_id"`
+	Tasks       []taskSummary `json:"tasks"`
+	NextCursor  string        `json:"next_cursor"`
 }
 
 const sessionGuidance = "The controller assigns session identity and owner before dispatch. Open actions can start a new session; session-aware continuation actions inherit their direct parent's session. For independent work, assign_task.session_task_id reuses a finished session-aware task's saved session in the same operation, even after its continuation resolves. Use actions require one of these binding paths. Never put routing session IDs in action input or infer a latest session. Inspect runtime session state, ownership and readiness; close or abandon an existing claim explicitly before replacement."
@@ -127,7 +128,7 @@ func addOperationTools(server *mcp.Server, config Config) {
 				summaries = append(summaries, summarizeTask(task))
 				nextCursor = task.ID
 			}
-			return OperationTasksResult{Tasks: summaries, NextCursor: nextCursor}, err
+			return OperationTasksResult{OperationID: request.OperationID, Tasks: summaries, NextCursor: nextCursor}, err
 		})
 	addTool(server, "get_task", "Read one task's saved selector, input, result, artifacts, error and full continuation. Requires both operation_id and task_id; use the continuation version when resolving its decision.", objectSchema(map[string]any{"operation_id": stringProperty, "task_id": stringProperty}, "operation_id", "task_id"),
 		func(ctx context.Context, request TaskRequest) (taskDetail, error) {

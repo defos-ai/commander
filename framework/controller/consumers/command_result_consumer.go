@@ -108,7 +108,7 @@ func claimedActionCall(message messages.Message, stored executions.Execution) (a
 	}
 	command := stored.Command
 	if command.AgentID != message.AgentID || command.ID != message.CorrelationID || (command.OperationID != message.OperationID || command.TaskID != message.TaskID) {
-		return actionmodel.ActionCall{}, InvalidMessage(errors.New("action result does not match its execution claim"))
+		return actionmodel.ActionCall{}, InvalidMessage(errors.New("agent event does not match its execution claim"))
 	}
 	var call actionmodel.ActionCall
 	if err := domain.Decode(command.Payload, &call); err != nil {

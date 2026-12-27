@@ -67,6 +67,10 @@ func validateExecutionPayload(message messages.Message) error {
 		if _, err := DecodeCheckpointRequest(message); err != nil {
 			return err
 		}
+	case OutboundRequested:
+		if _, err := DecodeOutboundRequest(message); err != nil {
+			return err
+		}
 	case QuestionRequested:
 		if _, err := DecodeQuestionRequest(message); err != nil {
 			return err

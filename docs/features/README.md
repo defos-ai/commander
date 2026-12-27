@@ -11,6 +11,7 @@ After [setting up Commander](../deployment.md), choose the workflow you need:
 | [Secrets](secrets.md) | Provide shared credentials and unblock agents without putting values in chat. |
 | [Sessions](sessions.md) | Reuse agent-owned resources and manage their lifecycle. |
 | [Data sharing](data-sharing.md) | Forward findings and evidence between running actions in an operation. |
+| [Outbound messages](outbound-messages.md) | Send findings to systems outside Commander while tasks still run. |
 
 See [core concepts](../abstractions.md) for terminology and the
 [architecture overview](../overview.md) for how components fit together.

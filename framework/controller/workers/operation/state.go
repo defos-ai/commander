@@ -33,8 +33,13 @@ func (r *Worker) acceptUpdate(s *operationState, next operations.Operation, err 
 		err = fmt.Errorf("restart controller to reconcile operation %s: %w", next.ID, err)
 		s.err = errors.Join(s.err, err)
 	}
-	if err == nil && r.sharing != nil && len(next.Events) > after {
-		r.sharing.QueueOperationEvents(next.Events[after:])
+	if err == nil && len(next.Events) > after {
+		if r.sharing != nil {
+			r.sharing.QueueOperationEvents(next.Events[after:])
+		}
+		if r.outcomes != nil {
+			r.outcomes.QueueOperationEvents(next.Events[after:])
+		}
 	}
 	s.settled = false
 	close(s.changed)

@@ -49,8 +49,24 @@ messages through consumer downtime. Declare subscriptions before publishing.
 Commander hosts use transient inboxes; run only one controller per database.
 
 Inspect rejected or malformed messages in `commander.failed`. Recreate the bus
-and subscriptions after connection loss; reconnect and retries are not automatic.
+and subscriptions after connection loss; reconnect and retries are not automatic,
+except for [messages to other systems](#messages-for-systems-outside-commander).
 Handle uncertain publish outcomes without assuming exactly-once delivery.
+
+## Messages for systems outside Commander
+
+The controller forwards [agents' messages](../../docs/features/outbound-messages.md)
+to the durable topic exchange `commander.outbound`, with the routing key
+`commander.outbound.<agent type>`. Commander creates the exchange with the first
+message, or uses the one your system declared. Bind your own durable queue to it.
+The controller's broker user needs the right to configure and write to this
+exchange. Consumers trust whatever arrives there, so give no other user the right
+to write: agents don't use the exchange and should connect as another user. A
+consumer's user needs the right to read from it, and to configure it if your system
+declares it.
+
+The controller opens a second connection for these messages and replaces it after a
+loss, so that they neither delay nor stop commands.
 
 ## Development and testing
 

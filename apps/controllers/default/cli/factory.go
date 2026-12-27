@@ -17,6 +17,7 @@ import (
 	"github.com/defos-ai/commander/framework/domain/executions"
 	"github.com/defos-ai/commander/framework/domain/missions"
 	"github.com/defos-ai/commander/framework/domain/operations"
+	"github.com/defos-ai/commander/framework/domain/outbound"
 	"github.com/defos-ai/commander/framework/domain/reports"
 	"github.com/defos-ai/commander/framework/domain/secrets"
 	"github.com/defos-ai/commander/framework/domain/sessions"
@@ -29,6 +30,7 @@ import (
 	fsexecutions "github.com/defos-ai/commander/providers/fs/executions"
 	fsmissions "github.com/defos-ai/commander/providers/fs/missions"
 	fsoperations "github.com/defos-ai/commander/providers/fs/operations"
+	fsoutbound "github.com/defos-ai/commander/providers/fs/outbound"
 	fsreports "github.com/defos-ai/commander/providers/fs/reports"
 	fssessions "github.com/defos-ai/commander/providers/fs/sessions"
 	mongoactions "github.com/defos-ai/commander/providers/mongo/actions"
@@ -38,6 +40,7 @@ import (
 	mongoexecutions "github.com/defos-ai/commander/providers/mongo/executions"
 	mongomissions "github.com/defos-ai/commander/providers/mongo/missions"
 	mongooperations "github.com/defos-ai/commander/providers/mongo/operations"
+	mongooutbound "github.com/defos-ai/commander/providers/mongo/outbound"
 	mongosessions "github.com/defos-ai/commander/providers/mongo/sessions"
 	mongostore "github.com/defos-ai/commander/providers/mongo/store"
 	rabbitcomms "github.com/defos-ai/commander/providers/rabbitmq/comms"
@@ -50,6 +53,8 @@ type dependencies struct {
 	Bus                comms.Bus
 	ArtifactStore      artifacts.ArtifactStore
 	ExecutionStore     executions.ExecutionStore
+	OutboundStore      outbound.Store
+	OutboundPublisher  comms.OutboundPublisher
 	AgentStore         agents.AgentStore
 	ControllerStore    controllers.ControllerStore
 	MissionStore       missions.MissionStore
@@ -84,6 +89,8 @@ func openDependencies(ctx context.Context, configuration config) (result *depend
 		return nil, fmt.Errorf("bus-url: %w", err)
 	}
 	deps.closers = append(deps.closers, deps.Bus.Close)
+	// Only a bus that consumers outside Commander can read implements this.
+	deps.OutboundPublisher, _ = deps.Bus.(comms.OutboundPublisher)
 	deps.ControllerStore, err = deps.createControllerStore(ctx, configuration.databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("database-url: %w", err)
@@ -117,6 +124,10 @@ func openDependencies(ctx context.Context, configuration config) (result *depend
 		return nil, fmt.Errorf("database-url: %w", err)
 	}
 	deps.ExecutionStore, err = deps.createExecutionStore(ctx, configuration.databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("database-url: %w", err)
+	}
+	deps.OutboundStore, err = deps.createOutboundStore(ctx, configuration.databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("database-url: %w", err)
 	}
@@ -298,6 +309,27 @@ func (d *dependencies) createExecutionStore(ctx context.Context, rawURL string) 
 		return mongoexecutions.NewExecutionMongoStore(ctx, d.mongo)
 	default:
 		return nil, fmt.Errorf("unsupported execution store scheme %q", scheme)
+	}
+}
+
+func (d *dependencies) createOutboundStore(ctx context.Context, rawURL string) (outbound.Store, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch scheme := connectionScheme(rawURL); scheme {
+	case "file", "fs":
+		path, err := fs.FilesystemPath(rawURL)
+		if err != nil {
+			return nil, err
+		}
+		return fsoutbound.NewOutboundFsStore(path)
+	case "mongodb", "mongodb+srv":
+		if err := d.connectMongo(ctx, rawURL); err != nil {
+			return nil, err
+		}
+		return mongooutbound.NewOutboundMongoStore(ctx, d.mongo)
+	default:
+		return nil, fmt.Errorf("unsupported outbound message store scheme %q", scheme)
 	}
 }
 

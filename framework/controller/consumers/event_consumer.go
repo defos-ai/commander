@@ -37,6 +37,7 @@ type EventConsumer struct {
 	Artifacts  artifacts.ArtifactStore
 	State      *state.State
 	Secrets    SecretEvents
+	Outbound   OutboundMessages
 }
 
 func (c EventConsumer) Consume(ctx context.Context, message messages.Message) error {
@@ -56,6 +57,8 @@ func (c EventConsumer) Consume(ctx context.Context, message messages.Message) er
 		return (CommandResultConsumer{Inventory: c.Inventory, Executions: c.Executions, Artifacts: c.Artifacts, Bus: c.Bus, State: c.State}).Consume(ctx, message)
 	case controllerevents.CheckpointRequested:
 		return (CheckpointConsumer{Executions: c.Executions, Bus: c.Bus}).Consume(ctx, message)
+	case controllerevents.OutboundRequested:
+		return (OutboundConsumer{Operations: c.Operations, Inventory: c.Inventory, Executions: c.Executions, Artifacts: c.Artifacts, Messages: c.Outbound, Bus: c.Bus}).Consume(ctx, message)
 	case controllerevents.QuestionRequested:
 		return (QuestionConsumer{Executions: c.Executions, Operations: c.Operations, Bus: c.Bus}).Consume(ctx, message)
 	case controllerevents.ExecutionLogged:

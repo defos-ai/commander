@@ -53,6 +53,7 @@ type AgentSnapshot struct {
 	Server           ServerInfo           `json:"server"`
 	Responsibilities []string             `json:"responsibilities"`
 	Tags             []string             `json:"tags,omitempty"`
+	MessageTypes     []string             `json:"message_types,omitempty"`
 	Dependencies     []Dependency         `json:"dependencies,omitempty"`
 	Actions          []actionmodel.Action `json:"actions"`
 	DiscoveryScope   *DiscoveryScope      `json:"discovery_scope"`

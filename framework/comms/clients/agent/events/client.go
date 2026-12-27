@@ -55,16 +55,29 @@ func validatePublishedPayload(message messages.Message) error {
 		if err != nil {
 			return err
 		}
+	case DataShared:
+		if _, err := DecodeSharedData(message); err != nil {
+			return err
+		}
+	default:
+		return validateExecutionReply(message)
+	}
+	return nil
+}
+
+// validateExecutionReply handles replies to a running action and rejects unknown types.
+func validateExecutionReply(message messages.Message) error {
+	switch message.Type {
 	case CheckpointResponded:
 		if _, err := DecodeCheckpointResponse(message); err != nil {
 			return err
 		}
-	case QuestionResponded:
-		if _, err := DecodeQuestionResponse(message); err != nil {
+	case OutboundResponded:
+		if _, err := DecodeOutboundResponse(message); err != nil {
 			return err
 		}
-	case DataShared:
-		if _, err := DecodeSharedData(message); err != nil {
+	case QuestionResponded:
+		if _, err := DecodeQuestionResponse(message); err != nil {
 			return err
 		}
 	default:

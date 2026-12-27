@@ -111,6 +111,7 @@ export default {
   notReported: 'Not reported',
   responsibilities: 'Responsibilities',
   tags: 'Tags',
+  messageTypes: 'Outbound messages',
   actions: 'Reported actions',
   actionsDescription: 'Readiness reported by this agent, including missing dependencies.',
   noActions: 'No actions reported.',

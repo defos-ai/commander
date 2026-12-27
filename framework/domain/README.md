@@ -93,6 +93,14 @@ Agents upload file bytes; controllers accept artifact metadata. A report records
 the accepted final output and can include limitations; completion does not itself
 certify that every objective was achieved.
 
+## Outbound messages
+
+| Model | Why it exists | Consumers |
+| --- | --- | --- |
+| [`Message`](outbound/message.go) | Reports one typed fact of a running task to systems outside Commander, in the envelope they receive. | Agent outbound helper, Controller outbound consumer and forwarding worker, bus providers, OutboundStore providers. |
+| [`TaskOutcome`](outbound/task_outcome.go) | Says how a task ended, and becomes Commander's own message with the number of messages the task sent. | Controller outbound worker, OutboundStore providers. |
+| [`File`](outbound/message.go) | Points to one accepted artifact file from a message. | Message construction, systems outside Commander through the HTTP API. |
+
 ## Secrets
 
 | Model | Why it exists | Consumers |
@@ -148,6 +156,7 @@ ownership. Only one active controller per database is currently supported.
 | [`ExecutionStore`](executions/execution_store.go) | Reserve commands, accept outcomes, append checkpoints and retain/query logs. |
 | [`ArtifactStore`](artifacts/artifact_store.go), [`ArtifactFileStore`](artifacts/artifact_file_store.go) | Keep accepted metadata separate from uploaded file bytes. |
 | [`ReportStore`](reports/report_store.go) | Persist and retrieve final reports. |
+| [`outbound.Store`](outbound/store.go) | Keep agents' messages to systems outside Commander, which of them were forwarded, and how many each ended task sent. |
 | [`MetadataStore`, `SecretStore`](secrets/secret_store.go), [`RequestStore`](secrets/request_store.go) | Separate metadata-only access, encrypted credentials and delivery lifecycle persistence. |
 | [`Store`](sessions/lifecycle.go), [`QueryStore`](sessions/query.go) | Apply session-scope transitions atomically and query retained resource views. |
 | [`ControllerStore`](controllers/controller_store.go) | Retain heartbeat-ordered controller registrations. |

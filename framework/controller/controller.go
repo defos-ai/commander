@@ -27,6 +27,7 @@ import (
 	"github.com/defos-ai/commander/framework/domain/executions"
 	"github.com/defos-ai/commander/framework/domain/missions"
 	"github.com/defos-ai/commander/framework/domain/operations"
+	"github.com/defos-ai/commander/framework/domain/outbound"
 	"github.com/defos-ai/commander/framework/domain/reports"
 	"github.com/defos-ai/commander/framework/domain/secrets"
 	"github.com/defos-ai/commander/framework/domain/sessions"
@@ -44,16 +45,21 @@ var (
 )
 
 type ControllerConfig struct {
-	SessionStore       sessions.Store
-	MissionStore       missions.MissionStore
-	OperationStore     operations.OperationStore
-	ReportStore        reports.ReportStore
-	Type               string
-	ID                 string
-	ArtifactStore      artifacts.ArtifactStore
-	AgentStore         agentmodel.AgentStore
-	ActionStore        actionmodel.ActionStore
-	ExecutionStore     executions.ExecutionStore
+	SessionStore   sessions.Store
+	MissionStore   missions.MissionStore
+	OperationStore operations.OperationStore
+	ReportStore    reports.ReportStore
+	Type           string
+	ID             string
+	ArtifactStore  artifacts.ArtifactStore
+	AgentStore     agentmodel.AgentStore
+	ActionStore    actionmodel.ActionStore
+	ExecutionStore executions.ExecutionStore
+	// OutboundStore keeps what agents report to systems outside Commander, and
+	// OutboundPublisher forwards it. Without a store agents are told that
+	// messages are unavailable; without a publisher they are only saved.
+	OutboundStore      outbound.Store
+	OutboundPublisher  comms.OutboundPublisher
 	SecretStore        secrets.SecretStore
 	SecretRequestStore secrets.RequestStore
 	SecretDecryptor    consumers.SecretDecryptor
@@ -188,6 +194,9 @@ func validateControllerStores(config ControllerConfig) error {
 	}
 	if (config.SecretStore == nil) != (config.SecretRequestStore == nil) {
 		return errors.New("controller secret distribution requires both secret and request stores")
+	}
+	if config.OutboundPublisher != nil && config.OutboundStore == nil {
+		return errors.New("controller outbound messages require a store to forward from")
 	}
 	if config.SecretDecryptor != nil && config.SecretStore == nil {
 		return errors.New("controller secret decryption requires secret and request stores")

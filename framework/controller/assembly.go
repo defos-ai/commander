@@ -11,6 +11,7 @@ import (
 	"github.com/defos-ai/commander/framework/controller/workers/coordination"
 	"github.com/defos-ai/commander/framework/controller/workers/event"
 	"github.com/defos-ai/commander/framework/controller/workers/operation"
+	"github.com/defos-ai/commander/framework/controller/workers/outbound"
 	"github.com/defos-ai/commander/framework/controller/workers/secret"
 	"github.com/defos-ai/commander/framework/controller/workers/session"
 	"github.com/defos-ai/commander/framework/controller/workers/sharing"
@@ -67,6 +68,10 @@ func assemble(c *Controller, bus comms.Bus, config ControllerConfig) (result []w
 		Artifacts: config.ArtifactStore, Agents: coordinator, Logger: config.Logger,
 	})
 	list = append(list, c.sharing)
+	forwarding := outbound.New(c.coreLifetime, outbound.Dependencies{
+		Store: config.OutboundStore, Publisher: config.OutboundPublisher, Operations: config.OperationStore, Logger: config.Logger,
+	})
+	list = append(list, forwarding)
 	var sessions event.SessionObserver
 	if c.sessions != nil {
 		sessions = c.sessions
@@ -74,20 +79,15 @@ func assemble(c *Controller, bus comms.Bus, config ControllerConfig) (result []w
 	c.events, err = event.New(c.coreLifetime, event.Dependencies{
 		Bus: bus, ControllerType: config.Type, ControllerID: config.ID, Inventory: config.AgentStore,
 		Actions: config.ActionStore, Executions: config.ExecutionStore, Operations: config.OperationStore,
-		Artifacts: config.ArtifactStore, Secrets: secretEvents, Sessions: sessions, Sharing: c.sharing,
+		Artifacts: config.ArtifactStore, Secrets: secretEvents, Outbound: forwarding, Sessions: sessions, Sharing: c.sharing,
 		Coordination: coordinator, Logger: config.Logger,
 	})
 	if err != nil {
 		return nil, err
 	}
 	list = append(list, c.events)
-	if secrets != nil {
-		if err := secrets.InitializeTransient(c.coreLifetime); err != nil {
-			return nil, err
-		}
-		if err := secrets.Reconcile(c.coreLifetime); err != nil {
-			return nil, err
-		}
+	if err := recoverSaved(c.coreLifetime, forwarding, secrets); err != nil {
+		return nil, err
 	}
 	c.coreWorkers = append([]workers.Worker(nil), list...)
 	var sessionCoordinator runtimeSessions.Coordinator
@@ -95,7 +95,7 @@ func assemble(c *Controller, bus comms.Bus, config ControllerConfig) (result []w
 		sessionCoordinator = c.sessions
 	}
 	c.operations, err = operation.New(c.lifetime, c.actionExecutor(), operation.Dependencies{
-		Sessions: sessionCoordinator, AgentCatalog: coordinator, Sharing: c.sharing,
+		Sessions: sessionCoordinator, AgentCatalog: coordinator, Sharing: c.sharing, Outcomes: forwarding,
 		MissionStore: config.MissionStore, OperationStore: config.OperationStore, ReportStore: config.ReportStore,
 		AgentSelector: config.AgentSelector, TaskTimeout: config.TaskTimeout, Capacity: config.Capacity, Logger: config.Logger,
 	})
@@ -112,4 +112,19 @@ func assemble(c *Controller, bus comms.Bus, config ControllerConfig) (result []w
 	}
 	list = append(list, c.commands)
 	return list, nil
+}
+
+// recoverSaved continues what an earlier controller left, before commands can
+// start new work.
+func recoverSaved(ctx context.Context, forwarding *outbound.Worker, secrets *secret.Worker) error {
+	if err := forwarding.Recover(ctx); err != nil {
+		return err
+	}
+	if secrets == nil {
+		return nil
+	}
+	if err := secrets.InitializeTransient(ctx); err != nil {
+		return err
+	}
+	return secrets.Reconcile(ctx)
 }

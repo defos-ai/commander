@@ -33,6 +33,7 @@ func RegisterOpenAPI(paths, components map[string]any, options *jsonschema.ForOp
 	schema.Properties["stale"].Description = "Whether the heartbeat lease has expired at query time."
 	schema.Properties["work"].Description = "Current execution identifiers and action name; absent when no work is reported."
 	schema.Properties["tags"].Description = "Groups the agent declares, such as validation; use them to stop a group with the tags stop filter."
+	schema.Properties["message_types"].Description = "Types of outbound messages the agent may send to systems outside Commander, such as service.observed/v1; absent when it sends none."
 	schema.Properties["dependencies"].Description = "Optional external-software installation guidance. Match missing requirements of kind executable by exact name. Declarations do not establish readiness or enforce versions."
 	components["Agent"] = schema
 	options.TypeSchemas[typeOf] = schema

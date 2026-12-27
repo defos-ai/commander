@@ -20,6 +20,7 @@ func ToAgentResponse(agent agents.Agent) models.AgentResponse {
 		Server:           models.AgentServerResponse{IPAddress: agent.Server.IPAddress, Hostname: agent.Server.Hostname},
 		Responsibilities: slices.Clone(agent.Responsibilities),
 		Tags:             slices.Clone(agent.Tags),
+		MessageTypes:     slices.Clone(agent.MessageTypes),
 		Actions:          ToActionResponses(agent.Actions),
 		Config:           bytes.Clone(agent.Config),
 		ObservedAt:       agent.ObservedAt,

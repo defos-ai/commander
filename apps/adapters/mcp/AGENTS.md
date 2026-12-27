@@ -17,6 +17,13 @@ Start in [adapter.go](adapter.go) for tool registration and input decoding.
 [cli/factory.go](cli/factory.go) selects providers;
 [cli/http.go](cli/http.go) configures the HTTP host.
 
+`operation_tasks` returns the validated `operation_id` on every successful page,
+including empty pages, alongside `tasks` and `next_cursor`. This lets clients
+identify new continuation children without first loading an operation snapshot.
+Keep the scoped query's unknown-operation and foreign-cursor failures as tool
+errors; never turn them into successful empty pages. Event rows already carry
+their own operation identity. Keep compact command confirmations unchanged.
+
 Resolve listen configuration after flag parsing: explicit `--listen-address`,
 nonempty `MCP_LISTEN_ADDRESS`, `0.0.0.0:$PORT`, then `127.0.0.1:4273`. Validate
 `PORT` only when selected, requiring decimal digits in the range 1–65535.

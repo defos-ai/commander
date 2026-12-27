@@ -52,6 +52,16 @@
   acceptance. Cancellation retains the original request metadata and is valid
   after expiry. Error responses carry no value and may report expiry after the
   deadline. Keep value bytes bounded and clear decoded copies after validation.
+- Outbound requests ([`OutboundRequest`](../clients/controller/events/outbound.go))
+  correlate to the original action command and require its task. The request ID
+  becomes the message ID, so agents repeat the identical request until its reply
+  and never create another message by it. Data travels as bytes, because JSON
+  inside a bus message gets escaped and could outgrow the limit after the agent
+  checked it. The controller matches the saved execution claim, the accepted
+  result, the declared types of the inventory record, the size and the owner of the
+  files itself. It saves files' metadata, then the message, then replies with a
+  fixed error code. An agent missing from the inventory gets no reply: after a
+  controller restart its next heartbeat registers it, and it repeats the request.
 - Execution question requests use command correlation plus a stable key; replies
   correlate to the individual request ID and preserve command/key/work identity.
   The independent agent event inbox delivers pending or answered saved questions

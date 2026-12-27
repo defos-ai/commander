@@ -15,12 +15,23 @@ using AMQP 0-9-1. Keep broker behavior consistent with the
 - Publications are persistent and mandatory. Keep publication serialized so returns
   and confirmations correlate correctly; return `ErrUnroutable` for a missing route.
   Broker confirmation says nothing about application acceptance.
+- [`PublishOutbound`](comms/outbound.go) sends messages for systems outside Commander
+  to the durable topic exchange `commander.outbound`. Commander declares no queue
+  there: a mandatory publication without a queue returns `comms.ErrNoConsumer`, so
+  the controller keeps the message. It has its own [publisher](comms/publisher.go):
+  a connection that opens and declares the exchange with the first message, so that
+  agents need no rights on it and a slow or refused message leaves commands and
+  replies alone. Its loss is a retryable error and the next message connects again;
+  return `comms.ErrClosed` only after the bus was closed, because it ends the
+  controller. Consumers declare the exchange with the same settings.
 - Close transient subscriptions by unbinding before closing their connection;
   queue deletion alone can leave subsequent publications negatively confirmed.
   Keep durable inbox bindings intact when their consumers stop.
-- A confirmation timeout leaves an uncertain outcome and closes the publisher
-  connection so late returns cannot attach to another publication. Do not add an
-  automatic publish retry or reconnect that can execute a command twice.
+- A caller that ends leaves its publication with an uncertain outcome, never a
+  closed connection: the publication keeps its turn until the broker settles it, so
+  late returns cannot attach to another one. Only a broker that settles nothing for
+  30 seconds costs the connection. Do not add an automatic publish retry, or a
+  reconnect for commands, that can execute a command twice.
 - Preserve caller cancellation and the 30-second upper bound on setup, publication
   and settlement. Keep prefetch bounded; zero selects the default of 16.
 
@@ -47,7 +58,9 @@ COMMANDER_TEST_RABBITMQ_URL='amqp://commander-test:commander-test-secret@127.0.0
 go vet ./providers/rabbitmq/...
 ```
 
-Integration tests skip without `COMMANDER_TEST_RABBITMQ_URL`. Use a dedicated
+Integration tests skip without `COMMANDER_TEST_RABBITMQ_URL`. Tests of withheld
+confirmations and refusals use a [fake broker](tests/fakes/broker.go) and always run;
+one waits for the 30-second limit. Use a dedicated
 broker or virtual host because failure tests alter shared failed-queue bindings.
 Stop the test broker even after failures. Exercise connection loss, cancellation,
 unroutable publication and independent settlements when changing transport code.

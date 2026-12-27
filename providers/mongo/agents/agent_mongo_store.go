@@ -200,7 +200,7 @@ func observationUpdate(document agentDocument) bson.M {
 	return bson.M{"$set": bson.M{
 		"id": snapshot.ID, "type": snapshot.Type, "version": snapshot.Version, "status": snapshot.Status,
 		"work": snapshot.Work, "server": snapshot.Server, "responsibilities": snapshot.Responsibilities,
-		"tags":         snapshot.Tags,
+		"tags": snapshot.Tags, "message_types": snapshot.MessageTypes,
 		"dependencies": snapshot.Dependencies, "actions": snapshot.Actions,
 		"discovery_scope": snapshot.DiscoveryScope, "config": snapshot.Config, "sessions": snapshot.Sessions,
 		"observed_at": document.ObservedAt, "last_seen": document.LastSeen,

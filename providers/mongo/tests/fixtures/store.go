@@ -10,7 +10,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-func OpenStore(t *testing.T, collection string) *store.MongoStore {
+// OpenStore empties the collections before and after the test.
+func OpenStore(t *testing.T, collections ...string) *store.MongoStore {
 	t.Helper()
 	uri := os.Getenv("COMMANDER_TEST_MONGO_URL")
 	if uri == "" {
@@ -25,15 +26,19 @@ func OpenStore(t *testing.T, collection string) *store.MongoStore {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if _, err := database.Delete(ctx, collection, bson.D{}); err != nil {
-			t.Error(err)
+		for _, collection := range collections {
+			if _, err := database.Delete(ctx, collection, bson.D{}); err != nil {
+				t.Error(err)
+			}
 		}
 		if err := database.Close(ctx); err != nil {
 			t.Error(err)
 		}
 	})
-	if _, err := database.Delete(ctx, collection, bson.D{}); err != nil {
-		t.Fatal(err)
+	for _, collection := range collections {
+		if _, err := database.Delete(ctx, collection, bson.D{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return database
 }

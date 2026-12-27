@@ -33,6 +33,7 @@ type Services struct {
 	Questions   action.QuestionProvider
 	Logs        action.LogProvider
 	Checkpoints action.CheckpointProvider
+	Outbound    action.OutboundProvider
 	SharedData  action.SharedDataProvider
 	Close       func()
 }
@@ -47,6 +48,7 @@ type LocalRuntime struct {
 	Questions   action.QuestionProvider
 	Logs        action.LogProvider
 	Checkpoints action.CheckpointProvider
+	Outbound    action.OutboundProvider
 	SharedData  action.SharedDataProvider
 }
 
@@ -54,7 +56,7 @@ func (r LocalRuntime) LocalSecrets() action.SecretProvider { return r.Secrets }
 
 func (r LocalRuntime) Bind(context.Context, action.Execution, actionmodel.Action) (Services, error) {
 	return Services{Secrets: r.Secrets, Questions: r.Questions, Logs: r.Logs,
-		Checkpoints: r.Checkpoints, SharedData: r.SharedData}, nil
+		Checkpoints: r.Checkpoints, Outbound: r.Outbound, SharedData: r.SharedData}, nil
 }
 
 // localSecrets mirrors scopedSecrets: reads are limited to declared names, while

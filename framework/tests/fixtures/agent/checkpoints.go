@@ -15,13 +15,20 @@ import (
 
 func StartCheckpointAgent(t *testing.T, executor action.Executor) *SecretAgent {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	return startExchangeAgent(t, 5*time.Second, agent.AgentConfig{Actions: []action.Executor{executor}})
+}
+
+// startExchangeAgent leaves the replies to the agent's requests to the test.
+func startExchangeAgent(t *testing.T, limit time.Duration, config agent.AgentConfig) *SecretAgent {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	fixture := &SecretAgent{ctx: ctx, cancel: cancel, done: make(chan error, 1),
 		bus: fakes.NewSecretBus()}
 	noHeartbeat := time.Duration(0)
-	runtime, err := agent.NewAgent(agent.AgentConfig{Type: "fixture", Actions: []action.Executor{executor},
-		ArtifactFileStore: fakes.UnusedArtifacts{}, Server: agent.ServerInfo{IPAddress: "127.0.0.1", Hostname: "fixture"},
-		HeartbeatInterval: &noHeartbeat, Logger: slog.New(slog.NewTextHandler(&fixture.logs, nil))})
+	config.Type, config.ArtifactFileStore, config.HeartbeatInterval = "fixture", fakes.UnusedArtifacts{}, &noHeartbeat
+	config.Server = agent.ServerInfo{IPAddress: "127.0.0.1", Hostname: "fixture"}
+	config.Logger = slog.New(slog.NewTextHandler(&fixture.logs, nil))
+	runtime, err := agent.NewAgent(config)
 	if err != nil {
 		cancel()
 		t.Fatal(err)

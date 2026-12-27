@@ -34,4 +34,8 @@ func ControllerCancellations(controllerType string) string {
 	return "controllers." + controllerType + ".cancellations"
 }
 
+// Outbound is where consumers outside Commander receive what agents of one type
+// report.
+func Outbound(agentType string) string { return "commander.outbound." + agentType }
+
 func AdapterReplies(adapterID string) string { return "adapters." + adapterID + ".replies" }

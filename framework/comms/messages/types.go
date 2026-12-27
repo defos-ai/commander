@@ -43,6 +43,11 @@ const (
 )
 
 const (
+	OutboundRequested MessageType = "execution.outbound.requested"
+	OutboundResponded MessageType = "execution.outbound.responded"
+)
+
+const (
 	ExecutionLogged MessageType = "execution.logged"
 	DataShared      MessageType = "execution.data.shared"
 )

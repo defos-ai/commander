@@ -37,6 +37,13 @@ Handle duplicates in your application. A broker acknowledgement does not confirm
 that the controller saved an action result; see
 [result acceptance](messages/README.md#correlation-and-acknowledgements).
 
+## Consumers outside Commander
+
+`Bus` connects Commander's own hosts. A bus that systems outside Commander can read
+also implements [`OutboundPublisher`](bus.go), which the controller uses to forward
+[agents' messages](../../docs/features/outbound-messages.md) on the topic of their
+agent type. RabbitMQ does; the filesystem bus doesn't.
+
 ## Adapter command replay
 
 After a lost mutation reply, inspect saved state before retrying. Replay protection
