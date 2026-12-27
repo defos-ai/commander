@@ -35,7 +35,7 @@ type OutboundMessage struct {
 // OutboundProvider is scoped to one execution by the agent runtime. It never
 // accepts caller-supplied message, agent, operation or task identities.
 type OutboundProvider interface {
-	SendMessage(context.Context, OutboundMessage) error
+	SendOutboundMessage(context.Context, OutboundMessage) error
 }
 
 type outboundContextKey struct{}
@@ -47,11 +47,11 @@ func WithOutbound(ctx context.Context, provider OutboundProvider) context.Contex
 	return context.WithValue(ctx, outboundContextKey{}, outboundContext{provider})
 }
 
-// SendMessage reports one fact while the action still runs. It returns once the
+// SendOutboundMessage reports one fact while the action still runs. It returns once the
 // controller has saved the message, which is then forwarded at least once. An
 // error or cancellation may leave the outcome unknown; sending again creates
 // another message. Messages must not contain secrets.
-func SendMessage(ctx context.Context, message OutboundMessage) error {
+func SendOutboundMessage(ctx context.Context, message OutboundMessage) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -60,7 +60,7 @@ func SendMessage(ctx context.Context, message OutboundMessage) error {
 		return ErrOutboundUnavailable
 	}
 	message.Data, message.Files = bytes.Clone(message.Data), slices.Clone(message.Files)
-	if err := scoped.provider.SendMessage(ctx, message); err != nil {
+	if err := scoped.provider.SendOutboundMessage(ctx, message); err != nil {
 		return err
 	}
 	return ctx.Err()

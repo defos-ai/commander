@@ -24,7 +24,7 @@ sequenceDiagram
 
 ## Send messages from an agent
 
-Declare the types that the agent sends, then call `action.SendMessage` inside an
+Declare the types that the agent sends, then call `action.SendOutboundMessage` inside an
 action:
 
 ```go
@@ -34,7 +34,7 @@ worker, err := agent.NewAgent(agent.AgentConfig{
 	// ...
 })
 
-err = action.SendMessage(ctx, action.OutboundMessage{
+err = action.SendOutboundMessage(ctx, action.OutboundMessage{
 	Type:       "service.observed/v1",
 	ObservedAt: time.Now(),
 	Data:       json.RawMessage(`{"address":"203.0.113.10","port":443}`),
@@ -49,7 +49,7 @@ err = action.SendMessage(ctx, action.OutboundMessage{
 - `Data` is one JSON object. A message holds at most 256 KiB, including its
   envelope. Put larger content in `Files`, with unique names of at most 200
   characters; the agent uploads them as one artifact first.
-- `SendMessage` returns after the controller saved the message. It fails with
+- `SendOutboundMessage` returns after the controller saved the message. It fails with
   `outbound.ErrUndeclaredType` or `outbound.ErrTooLarge`, with
   `outbound.ErrTaskEnded` after the task ended or timed out, and with
   `action.ErrOutboundUnavailable` outside a task of an operation.

@@ -29,7 +29,7 @@ type executionOutbound struct {
 	commandID string
 }
 
-func (r *executionOutbound) SendMessage(ctx context.Context, message action.OutboundMessage) error {
+func (r *executionOutbound) SendOutboundMessage(ctx context.Context, message action.OutboundMessage) error {
 	if err := requestCanceled(ctx, r.lifetime, r.client.service); err != nil {
 		return err
 	}

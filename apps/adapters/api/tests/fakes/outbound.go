@@ -65,14 +65,14 @@ func (r *OutboundReporter) Run(ctx context.Context, input json.RawMessage) (acti
 	var outcome struct {
 		Error string `json:"error,omitempty"`
 	}
-	if err := action.SendMessage(ctx, message); err != nil {
+	if err := action.SendOutboundMessage(ctx, message); err != nil {
 		outcome.Error = err.Error()
 	}
 	if report.Hold == "after" {
 		r.wait(ctx)
 	}
 	if report.Again {
-		if err := action.SendMessage(ctx, message); err != nil {
+		if err := action.SendOutboundMessage(ctx, message); err != nil {
 			outcome.Error = err.Error()
 		}
 	}

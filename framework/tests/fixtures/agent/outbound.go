@@ -41,7 +41,7 @@ func (f *OutboundTask) Context() context.Context { return f.ctx }
 func (f *OutboundTask) Send(ctx context.Context) <-chan error {
 	result := make(chan error, 1)
 	go func() {
-		result <- action.SendMessage(ctx, action.OutboundMessage{Type: "test.observed/v1", ObservedAt: time.Now(), Data: []byte("{}")})
+		result <- action.SendOutboundMessage(ctx, action.OutboundMessage{Type: "test.observed/v1", ObservedAt: time.Now(), Data: []byte("{}")})
 	}()
 	return result
 }

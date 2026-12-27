@@ -51,7 +51,7 @@ func (s *DetachedOutboundSend) Run(ctx context.Context) error {
 		defer close(s.done)
 		call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		err := action.SendMessage(call, action.OutboundMessage{Type: "test.observed/v1", ObservedAt: time.Now(), Data: []byte("{}"), Files: []artifacts.FileSource{{Name: "report", Data: []byte("hello")}}})
+		err := action.SendOutboundMessage(call, action.OutboundMessage{Type: "test.observed/v1", ObservedAt: time.Now(), Data: []byte("{}"), Files: []artifacts.FileSource{{Name: "report", Data: []byte("hello")}}})
 		s.mu.Lock()
 		s.err = err
 		s.mu.Unlock()

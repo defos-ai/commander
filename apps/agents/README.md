@@ -69,7 +69,7 @@ for an example returning screenshots.
 
 ### Report findings to other systems
 
-Declare `AgentConfig.MessageTypes` and call `action.SendMessage` to send typed facts
+Declare `AgentConfig.MessageTypes` and call `action.SendOutboundMessage` to send typed facts
 to a system outside Commander while a task still runs. See
 [outbound messages](../../docs/features/outbound-messages.md).
 

@@ -38,7 +38,7 @@ type AgentConfig struct {
 	// stop a group at once; see agentmodel.ValidateTags.
 	Tags []string
 	// MessageTypes lists the outbound messages that actions may send with
-	// action.SendMessage; see outbound.ValidateTypes.
+	// action.SendOutboundMessage; see outbound.ValidateTypes.
 	MessageTypes      []string
 	Dependencies      []agentmodel.Dependency
 	Actions           []action.Executor

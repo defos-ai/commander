@@ -5,7 +5,7 @@
 Send what agents find to systems outside Commander while their tasks still run.
 
 - Agents declare the types of messages they send in `AgentConfig.MessageTypes` and
-  report typed facts with files through `action.SendMessage`. The controller accepts
+  report typed facts with files through `action.SendOutboundMessage`. The controller accepts
   a message only from the agent that runs the task, checks its type and its limit of
   256 KiB, and saves it before it confirms it to the agent.
 - With RabbitMQ, the controller forwards saved messages to the durable topic exchange

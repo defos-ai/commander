@@ -309,7 +309,7 @@
   The controller owner loop verifies the saved dispatch claim and acknowledges
   saves only after persistence and readback. Retry the same immutable checkpoint
   request after an uncertain publication or lost reply, never the action itself.
-- [`action.SendMessage`](agent/action/outbound.go) uses the same request exchange
+- [`action.SendOutboundMessage`](agent/action/outbound.go) uses the same request exchange
   ([`controllerRequests`](agent/requests.go)) for messages to systems outside
   Commander. Only tasks of an operation get the capability. The agent checks its
   declared `AgentConfig.MessageTypes`, the envelope and the size before it uploads
