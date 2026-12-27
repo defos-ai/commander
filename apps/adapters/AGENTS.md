@@ -73,6 +73,8 @@
 - Standalone MCP requires `MCP_TOKEN`; embedded hosts inject `host.BearerCredentials`
   through CLI options. Validate before opening listeners or providers. Protect
   every `/mcp` method, including notifications/resources, and keep `/healthz` public.
+  MCP `/healthz` and API `/readyz` share `host.ReadinessHandler`; each factory
+  selects a database check whose cost does not grow with saved records.
   Preserve Host/Origin checks alongside bearer verification.
 - MCP `/aboutz` exposes `runtime` (`native`, `docker`, `docker-compose`) and
   `application` (`commander-mcp`, `commander`). Configure `MCP_RUNTIME`/`--runtime`

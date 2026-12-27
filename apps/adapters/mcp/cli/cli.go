@@ -110,16 +110,7 @@ func serve(ctx context.Context, configuration config, adapterID string, logger *
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", newMCPHandler(server, logger, configuration.allowedHosts, configuration.credentials))
 	mux.Handle("GET /aboutz", protectHost(configuration.allowedHosts, protectOrigin(aboutHandler(configuration.runtime, options.Application, options.InstanceID))))
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		check, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if _, err := deps.OperationStore.List(check); err != nil {
-			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, "{\"status\":\"ok\"}\n")
-	})
+	mux.Handle("GET /healthz", host.ReadinessHandler(deps.Readiness))
 	httpServer := &http.Server{
 		Handler: logRequests(logger, mux), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
 		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelError),

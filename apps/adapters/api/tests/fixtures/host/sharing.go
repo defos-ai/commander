@@ -23,6 +23,7 @@ import (
 	"github.com/defos-ai/commander/framework/domain/artifacts"
 	"github.com/defos-ai/commander/framework/domain/operations"
 	"github.com/defos-ai/commander/framework/id"
+	"github.com/defos-ai/commander/providers/fs"
 	fsactions "github.com/defos-ai/commander/providers/fs/actions"
 	fsagents "github.com/defos-ai/commander/providers/fs/agents"
 	fsartifacts "github.com/defos-ai/commander/providers/fs/artifacts"
@@ -99,6 +100,7 @@ func NewSharingStack(t *testing.T) *SharingStack {
 	require(err)
 	config.ControllerStore, err = fscontrollers.NewControllerFsStore(database)
 	require(err)
+	config.Readiness = func(ctx context.Context) error { return fs.CheckDirectory(ctx, database) }
 	s.Artifacts = &fakes.SharingArtifactStore{ArtifactStore: config.ArtifactStore}
 	s.Controller, err = controller.NewController(ctx, s.Bus, controller.ControllerConfig{
 		ArtifactStore: s.Artifacts, ExecutionStore: config.ExecutionStore, AgentStore: config.AgentStore,

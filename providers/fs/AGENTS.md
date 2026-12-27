@@ -7,6 +7,8 @@ database stores, artifact files and reports. See [README.md](README.md) for use.
 
 - Keep connection parsing in [`FilesystemPath`](path.go); it resolves paths
   without opening or creating resources. Constructors take filesystem paths.
+- [`CheckDirectory`](health.go) is the readiness check: it reads at most one
+  entry of the database root and treats a missing root as ready, like listings.
 - Reuse `internal/jsonfile` for locking and publication. Shared filesystems must
   support file locks, atomic renames and hard links; process-local locking alone
   cannot protect stores shared by hosts.

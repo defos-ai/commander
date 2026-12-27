@@ -188,8 +188,8 @@ Use HTTPS for hosted deployments. Authentication is required except for public
 deployment metadata (`/aboutz`), health probes and approved CORS preflights.
 
 - `/healthz`: check whether the API server is running.
-- `/readyz`: check metadata database readability; inspect controllers and agents
-  separately before running work.
+- `/readyz`: check that the metadata database answers; inspect controllers and
+  agents separately before running work.
 
 ### Hosts, origins and proxies
 

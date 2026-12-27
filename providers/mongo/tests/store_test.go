@@ -155,3 +155,19 @@ func TestMongoTransactionCommitAndRollback(t *testing.T) {
 		}
 	}
 }
+
+func TestMongoPingAnswersFromPrimaryWithinDeadline(t *testing.T) {
+	database := fixtures.OpenStore(t)
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	reachable := database.Ping(t.Context())
+	cut := database.Ping(expired)
+
+	if reachable != nil {
+		t.Fatalf("ping of a reachable primary: %v", reachable)
+	}
+	if !errors.Is(cut, context.Canceled) {
+		t.Fatalf("ping after its deadline returned %v, want cancellation", cut)
+	}
+}

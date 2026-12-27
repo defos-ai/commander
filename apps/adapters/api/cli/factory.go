@@ -21,6 +21,7 @@ import (
 	"github.com/defos-ai/commander/framework/domain/reports"
 	"github.com/defos-ai/commander/framework/domain/secrets"
 	"github.com/defos-ai/commander/framework/domain/sessions"
+	"github.com/defos-ai/commander/framework/host"
 	secretservice "github.com/defos-ai/commander/framework/secrets"
 	frameworktesting "github.com/defos-ai/commander/framework/testing"
 	"github.com/defos-ai/commander/providers/fs"
@@ -66,6 +67,7 @@ type dependencies struct {
 	ReportStore        reports.ReportStore
 	SecretService      *secretservice.Service
 	SecretRequestStore secrets.RequestStore
+	Readiness          host.ReadinessCheck
 	TestCleaner        frameworktesting.TestCleaner
 	mongo              *mongostore.MongoStore
 	s3                 *s3store.S3Store
@@ -163,6 +165,9 @@ func (d *dependencies) openRecordStores(ctx context.Context, databaseURL string)
 	}
 	d.ActionStore, err = d.createActionStore(ctx, databaseURL)
 	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	if err := d.selectReadiness(databaseURL); err != nil {
 		return fmt.Errorf("database-url: %w", err)
 	}
 	return nil
@@ -371,6 +376,24 @@ func (d *dependencies) createMissionStore(ctx context.Context, rawURL string) (m
 	default:
 		return nil, fmt.Errorf("unsupported mission store scheme %q", scheme)
 	}
+}
+
+// selectReadiness picks a database check whose cost does not grow with saved
+// records. Call it after the record stores have opened the database.
+func (d *dependencies) selectReadiness(databaseURL string) error {
+	switch scheme := connectionScheme(databaseURL); scheme {
+	case "file", "fs":
+		path, err := fs.FilesystemPath(databaseURL)
+		if err != nil {
+			return err
+		}
+		d.Readiness = func(ctx context.Context) error { return fs.CheckDirectory(ctx, path) }
+	case "mongodb", "mongodb+srv":
+		d.Readiness = d.mongo.Ping
+	default:
+		return fmt.Errorf("unsupported readiness scheme %q", scheme)
+	}
+	return nil
 }
 
 func (d *dependencies) connectMongo(ctx context.Context, rawURL string) error {

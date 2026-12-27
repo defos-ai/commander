@@ -221,9 +221,9 @@ func openAPIHealthPaths() map[string]any {
 		}},
 		"/readyz": map[string]any{"get": map[string]any{
 			"operationId": "getReadiness", "summary": "Metadata database readiness", "tags": []string{"Health"}, "security": []any{},
-			"description": "Checks metadata database readability. Does not check the controller, broker or artifact file storage.",
+			"description": "Checks that the metadata database answers, without reading saved records. Does not check the controller, broker or artifact file storage.",
 			"responses": map[string]any{
-				"200": endpoints.OpenAPIResponse("Database is readable", endpoints.OpenAPIRef("Health")),
+				"200": endpoints.OpenAPIResponse("Database answers", endpoints.OpenAPIRef("Health")),
 				"503": endpoints.OpenAPIResponse("Database is unavailable", endpoints.OpenAPIRef("Health")),
 			},
 		}},

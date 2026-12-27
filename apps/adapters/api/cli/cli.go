@@ -102,7 +102,7 @@ func RunWithOptions(ctx context.Context, args []string, stderr io.Writer, option
 		ControllerStore: deps.ControllerStore,
 		ArtifactStore:   deps.ArtifactStore, ArtifactFileStore: deps.ArtifactFileStore,
 		SecretService: deps.SecretService, SecretRequestStore: deps.SecretRequestStore, SecretRequests: controller,
-		TestCleaner: deps.TestCleaner,
+		TestCleaner: deps.TestCleaner, Readiness: deps.Readiness,
 	})
 	if err != nil {
 		return err
