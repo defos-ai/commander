@@ -8,6 +8,8 @@
   validation contract, `BasicCredentials`, `BearerCredentials` and secure secret
   generation. Environment names, defaults, startup policy and credential display
   belong to applications.
+- [`host/health.go`](host/health.go) owns the readiness handler: a 2-second
+  timeout, 200 or 503 and no error text. Hosts inject the provider check.
 - Start with [`agent`](agent/) for execution and discovery,
   [`controller`](controller/) for inventory and dispatch, and
   [`controller/workers/operation`](controller/workers/operation/) for operation scheduling

@@ -12,6 +12,8 @@ artifact bytes and reports belong to the separate storage provider.
 - Keep driver initialization errors safe to print in `store.Open`; URI options
   can contain secrets. Preserve the underlying cause for `errors.Is`/`errors.As`,
   but do not log that cause or duplicate redaction in individual hosts.
+- `Ping` is the readiness check: one primary ping, no collection reads. Its
+  error can name servers; hosts answer probes without it.
 - Preserve primary reads, majority read/write concerns and snapshot transactions.
   Operation storage requires a replica set or sharded cluster; do not fall back
   to partially applied writes on standalone MongoDB.

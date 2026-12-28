@@ -20,6 +20,7 @@ import (
 	"github.com/defos-ai/commander/framework/domain/operations"
 	"github.com/defos-ai/commander/framework/domain/reports"
 	"github.com/defos-ai/commander/framework/domain/sessions"
+	"github.com/defos-ai/commander/framework/host"
 	frameworktesting "github.com/defos-ai/commander/framework/testing"
 	"github.com/defos-ai/commander/providers/fs"
 	fsactions "github.com/defos-ai/commander/providers/fs/actions"
@@ -59,6 +60,7 @@ type dependencies struct {
 	ExecutionStore    executions.ExecutionStore
 	ActionStore       actions.ActionStore
 	ReportStore       reports.ReportStore
+	Readiness         host.ReadinessCheck
 	TestCleaner       frameworktesting.TestCleaner
 	SourceClient      *packages.Client
 	mongo             *mongostore.MongoStore
@@ -87,46 +89,11 @@ func openDependencies(ctx context.Context, configuration config) (result *depend
 		deps.SourceClient.CloseIdleConnections()
 		return nil
 	})
-	deps.Bus, err = createBus(ctx, configuration.busURL)
-	if err != nil {
-		return nil, fmt.Errorf("bus-url: %w", err)
+	if err := deps.openStorage(ctx, configuration); err != nil {
+		return nil, err
 	}
-	deps.closers = append(deps.closers, deps.Bus.Close)
-	deps.ArtifactStore, err = deps.createArtifactStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
-	}
-	deps.ArtifactFileStore, err = deps.createArtifactFileStore(ctx, configuration.storageURL)
-	if err != nil {
-		return nil, fmt.Errorf("storage-url: %w", err)
-	}
-	deps.ReportStore, err = deps.createReportStore(ctx, configuration.storageURL)
-	if err != nil {
-		return nil, fmt.Errorf("storage-url: %w", err)
-	}
-	deps.SessionStore, err = deps.createSessionStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("session database: %w", err)
-	}
-	deps.OperationStore, err = deps.createOperationStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
-	}
-	deps.ExecutionStore, err = deps.createExecutionStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("execution database: %w", err)
-	}
-	deps.AgentStore, err = deps.createAgentStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
-	}
-	deps.MissionStore, err = deps.createMissionStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
-	}
-	deps.ActionStore, err = deps.createActionStore(ctx, configuration.databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("database-url: %w", err)
+	if err := deps.openRecordStores(ctx, configuration.databaseURL); err != nil {
+		return nil, err
 	}
 	if os.Getenv("ENV") == "tests" {
 		deps.TestCleaner, err = deps.createTestCleaner(ctx, configuration.storageURL, configuration.databaseURL)
@@ -138,6 +105,62 @@ func openDependencies(ctx context.Context, configuration config) (result *depend
 		return nil, err
 	}
 	return deps, nil
+}
+
+// openStorage opens the bus, artifact metadata and file stores, and report
+// store. The caller closes everything already opened when any step fails.
+func (d *dependencies) openStorage(ctx context.Context, configuration config) error {
+	var err error
+	d.Bus, err = createBus(ctx, configuration.busURL)
+	if err != nil {
+		return fmt.Errorf("bus-url: %w", err)
+	}
+	d.closers = append(d.closers, d.Bus.Close)
+	d.ArtifactStore, err = d.createArtifactStore(ctx, configuration.databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	d.ArtifactFileStore, err = d.createArtifactFileStore(ctx, configuration.storageURL)
+	if err != nil {
+		return fmt.Errorf("storage-url: %w", err)
+	}
+	d.ReportStore, err = d.createReportStore(ctx, configuration.storageURL)
+	if err != nil {
+		return fmt.Errorf("storage-url: %w", err)
+	}
+	return nil
+}
+
+func (d *dependencies) openRecordStores(ctx context.Context, databaseURL string) error {
+	var err error
+	d.SessionStore, err = d.createSessionStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("session database: %w", err)
+	}
+	d.OperationStore, err = d.createOperationStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	d.ExecutionStore, err = d.createExecutionStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("execution database: %w", err)
+	}
+	d.AgentStore, err = d.createAgentStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	d.MissionStore, err = d.createMissionStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	d.ActionStore, err = d.createActionStore(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	if err := d.selectReadiness(databaseURL); err != nil {
+		return fmt.Errorf("database-url: %w", err)
+	}
+	return nil
 }
 
 func createBus(ctx context.Context, rawURL string) (comms.Bus, error) {
@@ -309,6 +332,24 @@ func (d *dependencies) createMissionStore(ctx context.Context, rawURL string) (m
 	default:
 		return nil, fmt.Errorf("unsupported mission store scheme %q", scheme)
 	}
+}
+
+// selectReadiness picks a database check whose cost does not grow with saved
+// records. Call it after the record stores have opened the database.
+func (d *dependencies) selectReadiness(databaseURL string) error {
+	switch scheme := connectionScheme(databaseURL); scheme {
+	case "file", "fs":
+		path, err := fs.FilesystemPath(databaseURL)
+		if err != nil {
+			return err
+		}
+		d.Readiness = func(ctx context.Context) error { return fs.CheckDirectory(ctx, path) }
+	case "mongodb", "mongodb+srv":
+		d.Readiness = d.mongo.Ping
+	default:
+		return fmt.Errorf("unsupported readiness scheme %q", scheme)
+	}
+	return nil
 }
 
 func (d *dependencies) connectMongo(ctx context.Context, rawURL string) error {

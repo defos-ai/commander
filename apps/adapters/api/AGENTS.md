@@ -266,8 +266,10 @@
 - Trust forwarding headers only from configured peers and only in the selected
   mode. Preserve single-value validation and rejection of forwarding chains in
   [proxy.go](proxy.go).
-- `/healthz` reports liveness; `/readyz` checks metadata readability. Do not imply
-  the readiness probe verifies controllers, broker connectivity or artifact bytes.
+- `/healthz` reports liveness; `/readyz` runs `host.ReadinessHandler` with the
+  check `cli/factory.go` selects (MongoDB primary ping or database directory
+  read). Never list records in it: probes run every few seconds. Do not imply
+  it verifies saved records, controllers, broker connectivity or artifact bytes.
 
 ## Validation
 

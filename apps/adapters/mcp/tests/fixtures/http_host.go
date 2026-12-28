@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,4 +92,36 @@ func (s *HTTPHost) Status(t *testing.T, path, hostname string) int {
 		t.Fatal(err)
 	}
 	return response.StatusCode
+}
+
+// HTTPHostDatabase returns the filesystem database root that args configure.
+func HTTPHostDatabase(t *testing.T, args []string) string {
+	t.Helper()
+	for _, arg := range args {
+		if path, ok := strings.CutPrefix(arg, "--database-url="); ok {
+			return path
+		}
+	}
+	t.Fatal("MCP host arguments have no database URL")
+	return ""
+}
+
+// Get returns the status and at most 4 KiB of the body of an unauthenticated
+// GET request.
+func (s *HTTPHost) Get(t *testing.T, path string) (int, string) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, s.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := s.client.Do(request)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, string(body)
 }

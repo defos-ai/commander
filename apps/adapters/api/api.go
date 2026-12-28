@@ -1,12 +1,9 @@
 package api
 
 import (
-	"context"
 	"errors"
-	"io"
 	"net/http"
 	"os"
-	"time"
 
 	"github.com/defos-ai/commander/apps/adapters/api/endpoints"
 	agentendpoints "github.com/defos-ai/commander/apps/adapters/api/endpoints/agents"
@@ -23,6 +20,7 @@ import (
 	"github.com/defos-ai/commander/framework/domain/reports"
 	"github.com/defos-ai/commander/framework/domain/secrets"
 	"github.com/defos-ai/commander/framework/domain/sessions"
+	"github.com/defos-ai/commander/framework/host"
 	secretservice "github.com/defos-ai/commander/framework/secrets"
 	frameworktesting "github.com/defos-ai/commander/framework/testing"
 )
@@ -47,6 +45,8 @@ type Config struct {
 	SecretRequestStore secrets.RequestStore
 	SecretRequests     controllercommands.SecretRequests
 	TestCleaner        frameworktesting.TestCleaner
+	// Readiness backs /readyz. Select a cheap provider check, not a listing.
+	Readiness host.ReadinessCheck
 }
 
 func NewHandler(config Config) (http.Handler, error) {
@@ -71,7 +71,7 @@ func NewHandler(config Config) (http.Handler, error) {
 			return nil, err
 		}
 	}
-	registerHealth(mux, config.MissionStore)
+	registerHealth(mux, config.Readiness)
 	return security.protect(mux), nil
 }
 
@@ -80,6 +80,9 @@ func (c Config) validateStores() error {
 		c.AgentStore == nil || c.ControllerStore == nil || c.ActionStore == nil || c.ReportStore == nil ||
 		c.ArtifactStore == nil || c.ArtifactFileStore == nil {
 		return errors.New("API requires controller commands and mission, operation, execution, agent, controller, action, report, artifact metadata and artifact file stores")
+	}
+	if c.Readiness == nil {
+		return errors.New("API requires a readiness check")
 	}
 	return nil
 }
@@ -101,26 +104,11 @@ func registerResources(mux *http.ServeMux, config Config) {
 	}
 }
 
-func registerHealth(mux *http.ServeMux, store missions.MissionStore) {
+func registerHealth(mux *http.ServeMux, readiness host.ReadinessCheck) {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeHealth(w, http.StatusOK, "ok")
+		host.WriteHealth(w, http.StatusOK, "ok")
 	})
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		// The bus has no health-check contract. This probe checks the metadata
-		// database; it does not assert controller availability or file-store health.
-		if _, err := store.List(ctx); err != nil {
-			writeHealth(w, http.StatusServiceUnavailable, "unavailable")
-			return
-		}
-		writeHealth(w, http.StatusOK, "ok")
-	})
-}
-
-func writeHealth(w http.ResponseWriter, status int, value string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_, _ = io.WriteString(w, "{\"status\":\""+value+"\"}\n")
+	// The bus has no health-check contract. This probe checks the metadata
+	// database; it does not assert controller availability or file-store health.
+	mux.Handle("GET /readyz", host.ReadinessHandler(readiness))
 }

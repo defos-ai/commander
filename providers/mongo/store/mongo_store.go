@@ -62,6 +62,12 @@ func (e *connectionError) Error() string {
 
 func (e *connectionError) Unwrap() error { return e.cause }
 
+// Ping asks the primary to respond without reading any collection. Readiness
+// probes use it; its error may name servers, so hosts must not print it.
+func (s *MongoStore) Ping(ctx context.Context) error {
+	return s.client.Ping(ctx, readpref.Primary())
+}
+
 // Callers build BSON keys/operators in provider code; request input stays in
 // typed values. This method does not sanitize client-decoded query documents.
 func (s *MongoStore) Find(ctx context.Context, collection string, filter, out any, opts ...options.Lister[options.FindOptions]) error {
